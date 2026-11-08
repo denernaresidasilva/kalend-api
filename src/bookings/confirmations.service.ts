@@ -1,3 +1,4 @@
+import { unitScope } from '../units/unit-domain.js';
 import {
   BadRequestException,
   ConflictException,
@@ -111,7 +112,7 @@ export class ConfirmationsService {
           include: {
             request: {
               include: {
-                company:{select:{timezone:true}},
+                company: { select: { timezone: true } },
                 customer: {
                   select: {
                     userId: true,
@@ -148,7 +149,8 @@ export class ConfirmationsService {
       expiresAt: invite.expiresAt,
       response: invite.confirmation.response,
       used: Boolean(invite.usedAt),
-      items: invite.confirmation.request.items,timezone:invite.confirmation.request.company.timezone,
+      items: invite.confirmation.request.items,
+      timezone: invite.confirmation.request.company.timezone,
     };
   }
   async respond(input: unknown) {
@@ -282,6 +284,7 @@ export class ConfirmationsService {
   }
   async history(actor: Operator, customerId: string) {
     uuid(customerId);
+    await this.ops.assertRead(actor, ['OWNER', 'ADMIN', 'RECEPTIONIST']);
     if (
       !(await this.db.customerProfile.findFirst({
         where: { id: customerId, companyId: actor.companyId },
@@ -289,7 +292,7 @@ export class ConfirmationsService {
     )
       throw new NotFoundException();
     const requests = await this.db.bookingRequest.findMany({
-      where: { companyId: actor.companyId, customerId },
+      where: { companyId: actor.companyId, ...unitScope(actor), customerId },
       select: {
         id: true,
         status: true,
@@ -338,7 +341,10 @@ export class ConfirmationsService {
       if (r.confirmation?.events.some((e) => e.type === 'RESCHEDULED'))
         counts.rescheduled++;
     }
-    const { timezone } = await this.db.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { timezone: true } });
+    const { timezone } = await this.db.company.findUniqueOrThrow({
+      where: { id: actor.companyId },
+      select: { timezone: true },
+    });
     return { timezone, counts, requests, truncated: requests.length === 200 };
   }
   async review(actor: Operator, id: string, input: unknown) {
@@ -353,7 +359,7 @@ export class ConfirmationsService {
       ['OWNER', 'ADMIN', 'RECEPTIONIST'],
       async (tx) => {
         const r = await tx.bookingRequest.findFirst({
-          where: { companyId: actor.companyId, id },
+          where: { companyId: actor.companyId, ...unitScope(actor), id },
           include: { items: true },
         });
         if (!r || r.status !== 'CONFIRMED') throw new NotFoundException();
@@ -398,7 +404,14 @@ export class ConfirmationsService {
       },
     );
   }
-  async due(companyIds?: string[]) {
+  async due(companyIds?: string[], expectedUnitId?: string | null) {
+    const requestScope = {
+      ...(expectedUnitId === undefined ? {} : { unitId: expectedUnitId }),
+      OR: [
+        { unitId: null },
+        { unit: { activatedAt: { not: null }, archivedAt: null } },
+      ],
+    };
     const origin = new AuthConfig().origins()[0];
     if (!origin) return { queued: 0 };
     let queued = 0;
@@ -419,6 +432,7 @@ export class ConfirmationsService {
       const requests = await this.db.bookingRequest.findMany({
         where: {
           companyId: cfg.companyId,
+          ...requestScope,
           status: 'CONFIRMED',
           items: {
             some: {
@@ -542,6 +556,7 @@ export class ConfirmationsService {
       const expired = await this.db.bookingConfirmation.findMany({
         where: {
           companyId: cfg.companyId,
+          request: requestScope,
           response: null,
           deadlineResult: null,
           deadlineAt: { lte: new Date() },

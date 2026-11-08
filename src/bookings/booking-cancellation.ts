@@ -8,9 +8,15 @@ export async function cancelBookingInTx(
   requestId: string,
   actorId: string,
   reason: string,
+  expectedUnitId?: string | null,
 ) {
   const request = await tx.bookingRequest.findFirst({
-    where: { id: requestId, companyId },
+    // Token/worker callers already authorize the exact request; tenant callers pass an explicit unit.
+    where: {
+      id: requestId,
+      companyId,
+      ...(expectedUnitId === undefined ? {} : { unitId: expectedUnitId }),
+    },
     include: { items: true },
   });
   if (!request) throw new NotFoundException();

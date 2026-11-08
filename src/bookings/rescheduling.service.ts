@@ -1,4 +1,9 @@
-import {resourceLock,assertResources,reserveResources} from '../resources/resource-domain.js';
+import { unitScope, unitHashInput } from '../units/unit-domain.js';
+import {
+  resourceLock,
+  assertResources,
+  reserveResources,
+} from '../resources/resource-domain.js';
 import {
   BadRequestException,
   ConflictException,
@@ -43,13 +48,26 @@ export class ReschedulingService {
     if (new Set(items.map((i) => i.itemId)).size !== items.length)
       throw new BadRequestException('Itens duplicados.');
     const hash = createHash('sha256')
-      .update(JSON.stringify({ requestId, reason, items }))
+      .update(
+        JSON.stringify(unitHashInput(actor, { requestId, reason, items })),
+      )
       .digest('hex');
     return this.ops.change(
       actor,
       ['OWNER', 'ADMIN', 'RECEPTIONIST'],
       async (tx) => {
-        await resourceLock(tx,actor.companyId);
+        await resourceLock(tx, actor.companyId);
+        if (
+          !(await tx.bookingRequest.findFirst({
+            where: {
+              id: requestId,
+              companyId: actor.companyId,
+              ...unitScope(actor),
+            },
+            select: { id: true },
+          }))
+        )
+          throw new NotFoundException();
         const previous = await tx.bookingScheduleChange.findUnique({
           where: {
             companyId_idempotencyKey: {
@@ -67,6 +85,7 @@ export class ReschedulingService {
           where: {
             id: requestId,
             companyId: actor.companyId,
+            ...unitScope(actor),
             status: 'CONFIRMED',
           },
           include: { items: true, company: { select: { timezone: true } } },
@@ -120,7 +139,9 @@ export class ReschedulingService {
               },
               services: { some: { serviceId: original.serviceId } },
             },
-            include: { availability: { where: { active: true } } },
+            include: {
+              availability: { where: { active: true, ...unitScope(actor) } },
+            },
           });
           if (!pro)
             throw new BadRequestException('Profissional não habilitado.');
@@ -153,7 +174,18 @@ export class ReschedulingService {
             select: { startsAt: true, endsAt: true },
           });
           assertNoOverlap(item.startsAt, endsAt, conflicts);
-          await assertResources(tx,actor.companyId,{id:original.id,serviceId:original.serviceId,startsAt:item.startsAt,endsAt},request.items.map(i=>i.id));
+          await assertResources(
+            tx,
+            actor.companyId,
+            {
+              id: original.id,
+              serviceId: original.serviceId,
+              startsAt: item.startsAt,
+              endsAt,
+            },
+            request.items.map((i) => i.id),
+            actor.unitId ?? null,
+          );
           intervals.push({ ...item, endsAt });
         }
         assertItemsDoNotOverlap(intervals);
@@ -199,7 +231,7 @@ export class ReschedulingService {
               endsAt: i.endsAt,
             },
           });
-        await reserveResources(tx,actor.companyId,requestId);
+        await reserveResources(tx, actor.companyId, requestId);
         const change = await tx.bookingScheduleChange.create({
           data: {
             companyId: actor.companyId,

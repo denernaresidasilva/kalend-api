@@ -1,3 +1,4 @@
+import { UnitGuard } from '../units/unit.guard.js';
 import { DepositPoliciesService } from './deposit-contract.js';
 import { ReschedulingService } from './rescheduling.service.js';
 import {
@@ -41,7 +42,7 @@ export class PublicConfirmationsController {
   }
 }
 @Controller('booking/confirmations')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class TenantConfirmationsController {
   constructor(
     @Inject(ConfirmationsService)
@@ -61,7 +62,7 @@ export class TenantConfirmationsController {
     return this.service.settings(operator(r), b);
   }
   @Post('run-due') @TenantRoles('OWNER', 'ADMIN') due(@Req() r: AuthRequest) {
-    return this.service.due([r.tenant!.companyId]);
+    return this.service.due([r.tenant!.companyId], r.tenant!.unitId ?? null);
   }
   @Get('customers/:id/history')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
@@ -89,7 +90,7 @@ export class TenantConfirmationsController {
 }
 
 @Controller('booking/deposit-policies')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class DepositPoliciesController {
   constructor(
     @Inject(DepositPoliciesService)

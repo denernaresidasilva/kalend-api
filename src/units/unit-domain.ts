@@ -55,7 +55,7 @@ export async function assertUnitAccess(
 }
 export async function assertNewUnitOperation(
   tx: Prisma.TransactionClient,
-  actor: Operator,
+  actor: Pick<Operator,'companyId'|'unitId'>,
   rights: EntitlementsService,
 ) {
   const unit = await tx.businessUnit.findFirst({

@@ -1,3 +1,4 @@
+import {assertNewUnitOperation} from '../units/unit-domain.js';
 import {resourceLock,resourceIds,resourceCalendar,assertResources,reserveResources} from '../resources/resource-domain.js';
 import {parseAttribution,recordAttribution} from '../campaigns/attribution.js';
 import { createHash } from 'node:crypto';
@@ -59,21 +60,22 @@ export class BookingsService {
     return { company: { name: company.name, slug: company.slug }, waitlistEnabled:waitlist?.enabled??false, timezone: company.timezone, services: services.map(({ professionalLinks, ...service }) => ({ ...service, professionals: professionalLinks.map(({ professional }) => ({ id: professional.id, name: professional.displayName })) })) };
   }
 
-  async availability(slug: string, serviceIdValue: unknown, dateValue: unknown, professionalIdValue?: unknown) {
+  async availability(slug: string, serviceIdValue: unknown, dateValue: unknown, professionalIdValue?: unknown,unitId:string|null=null) {
     const company = await this.publicCompany(slug);
+    if(unitId)await assertNewUnitOperation(this.prisma,{companyId:company.id,unitId},this.entitlements);
     const serviceId = uuid(serviceIdValue);
     if (typeof dateValue !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) throw new BadRequestException('Informe uma data válida.');
     const day = new Date(`${dateValue}T12:00:00.000Z`);
     if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== dateValue) throw new BadRequestException('Informe uma data válida.');
     const weekday = day.getUTCDay();
-    const service = await this.prisma.service.findFirst({ where: { id: serviceId, companyId: company.id, active: true, public: true }, select: { id: true, durationMinutes: true, professionalLinks: { where: { professional: { active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }, ...(professionalIdValue ? { professionalId: uuid(professionalIdValue) } : {}) }, select: { professional: { select: { id: true, displayName: true, availability: { where: { weekday,unitId:null, active: true }, select: { startMinute: true, endMinute: true } } } } } } } });
+    const service = await this.prisma.service.findFirst({ where: { id: serviceId, companyId: company.id, active: true, public: true }, select: { id: true, durationMinutes: true, professionalLinks: { where: { professional: { active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }, ...(professionalIdValue ? { professionalId: uuid(professionalIdValue) } : {}) }, select: { professional: { select: { id: true, displayName: true, availability: { where: { weekday,unitId, active: true }, select: { startMinute: true, endMinute: true } } } } } } } });
     if (!service) throw new NotFoundException('Serviço não encontrado.');
     const startBound = new Date(`${dateValue}T00:00:00.000Z`);
     startBound.setUTCHours(startBound.getUTCHours() - 15);
     const endBound = new Date(`${dateValue}T23:59:59.999Z`);
     endBound.setUTCHours(endBound.getUTCHours() + 15);
     const occupied = await this.prisma.bookingRequestItem.findMany({ where: { companyId: company.id, startsAt: { lt: endBound }, endsAt: { gt: startBound }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { professionalId: true, startsAt: true, endsAt: true } });
-    const resourceIdsForService=await resourceIds(this.prisma,company.id,serviceId),resources=await resourceCalendar(this.prisma,company.id,resourceIdsForService,startBound,endBound);
+    const resourceIdsForService=await resourceIds(this.prisma,company.id,serviceId,undefined,unitId),resources=await resourceCalendar(this.prisma,company.id,resourceIdsForService,startBound,endBound,[],unitId);
     return { date: dateValue, timezone: company.timezone, professionals: service.professionalLinks.map(({ professional }) => {
       const slots: string[] = [];
       for (const window of professional.availability) {
@@ -227,8 +229,8 @@ export class BookingsService {
     }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 }));
   }
 
-  async cancel(companyId:string,requestId:string,actorId:string,reason:string){return withBillingConflictRetry(()=>this.prisma.$transaction(async tx=>{
- return cancelBookingInTx(tx,companyId,requestId,actorId,reason);
+  async cancel(companyId:string,requestId:string,actorId:string,reason:string,unitId:string|null=null){return withBillingConflictRetry(()=>this.prisma.$transaction(async tx=>{
+ return cancelBookingInTx(tx,companyId,requestId,actorId,reason,unitId);
  },{isolationLevel:'Serializable',timeout:10000}));}
 
   async agenda(companyId: string, role: string, membershipId: string, dateValue: unknown,unitId:string|null=null) {

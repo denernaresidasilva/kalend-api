@@ -1,3 +1,10 @@
+import { WaitlistService } from '../src/bookings/waitlist.service.js';
+import {
+  completeWaitlistConversion,
+  validateWaitlistConversion,
+} from '../src/bookings/waitlist-conversion.js';
+import { ReschedulingService } from '../src/bookings/rescheduling.service.js';
+import { ConfirmationsService } from '../src/bookings/confirmations.service.js';
 import { BookingsService } from '../src/bookings/bookings.service.js';
 import { ResourcesService } from '../src/resources/resources.service.js';
 import { IntelligenceService } from '../src/intelligence/intelligence.service.js';
@@ -1444,7 +1451,7 @@ test('agenda lists and decisions stay in main and replacing availability preserv
   });
   const start = new Date(Date.now() + 86400000),
     end = new Date(start.getTime() + 1800000);
-  const requests = [];
+  const requests: Array<{ id: string }> = [];
   for (const unitId of [null, f.draft.id])
     requests.push(
       await db.bookingRequest.create({
@@ -1488,6 +1495,146 @@ test('agenda lists and decisions stay in main and replacing availability preserv
   await expect(
     bookings.decide(a.company.id, requests[1].id, 'REJECTED'),
   ).rejects.toThrow('não encontrada');
+  const ops = new OperationsService(db as never, rights),
+    reschedule = new ReschedulingService(db as never, ops),
+    confirmations = new ConfirmationsService(db as never, ops, rights);
+  expect(
+    (await confirmations.history(a.actor, customer.id)).requests.map(
+      (r) => r.id,
+    ),
+  ).toEqual([requests[0].id]);
+  await expect(
+    confirmations.review(a.actor, requests[1].id, {
+      type: 'NO_SHOW',
+      reason: 'Tentativa outra unidade QA',
+      idempotencyKey: randomUUID(),
+    }),
+  ).rejects.toThrow();
+  await expect(
+    bookings.cancel(
+      a.company.id,
+      requests[1].id,
+      a.actor.userId,
+      'Tentativa outra unidade QA',
+    ),
+  ).rejects.toThrow();
+  const foreignItem = await db.bookingRequestItem.findFirstOrThrow({
+    where: { requestId: requests[1].id },
+  });
+  await expect(
+    reschedule.move(a.actor, requests[1].id, {
+      idempotencyKey: randomUUID(),
+      reason: 'Tentativa outra unidade QA',
+      items: [
+        {
+          itemId: foreignItem.id,
+          professionalId: professional.id,
+          startsAt: new Date(start.getTime() + 3600000).toISOString(),
+        },
+      ],
+    }),
+  ).rejects.toThrow();
+  expect(
+    (
+      await db.bookingRequest.findUniqueOrThrow({
+        where: { id: requests[1].id },
+      })
+    ).status,
+  ).toBe('CONFIRMED');
+  const waitlist = new WaitlistService(db as never, rights, bookings, ops);
+  await db.waitlistSettings.create({
+    data: {
+      companyId: a.company.id,
+      enabled: true,
+      cancelOnConfirmation: true,
+    },
+  });
+  const clientUser = await db.user.create({
+    data: {
+      name: 'Cliente espera QA',
+      email: randomUUID() + '@qa.invalid',
+      passwordHash: 'not-a-login',
+    },
+  });
+  await db.customerProfile.update({
+    where: { id: customer.id },
+    data: { userId: clientUser.id },
+  });
+  const entries = [];
+  for (const unitId of [null, f.draft.id])
+    entries.push(
+      await db.waitlistEntry.create({
+        data: {
+          companyId: a.company.id,
+          unitId,
+          customerId: customer.id,
+          serviceId: service.id,
+          professionalId: professional.id,
+          fromDate: date,
+          toDate: date,
+          weekdays: [start.getUTCDay()],
+          startMinute: 0,
+          endMinute: 1440,
+          idempotencyKey: randomUUID(),
+          requestHash: 'QA-fixture',
+          consentedAt: new Date(),
+        },
+      }),
+    );
+  const opportunity = await db.waitlistOpportunity.create({
+    data: {
+      companyId: a.company.id,
+      entryId: entries[1].id,
+      professionalId: professional.id,
+      startsAt: start,
+      expiresAt: new Date(Date.now() + 600000),
+    },
+  });
+  const waitBoard = await waitlist.board(a.actor);
+  expect(waitBoard.entries.map((e) => e.id)).toEqual([entries[0].id]);
+  expect(waitBoard.opportunities).toHaveLength(0);
+  await expect(
+    db.$transaction((tx) =>
+      validateWaitlistConversion(
+        tx,
+        a.company.id,
+        customer.id,
+        opportunity.id,
+        [
+          {
+            serviceId: service.id,
+            professionalId: professional.id,
+            startsAt: start,
+          },
+        ],
+      ),
+    ),
+  ).rejects.toThrow('Oportunidade');
+  await db.$transaction((tx) =>
+    completeWaitlistConversion(
+      tx,
+      a.company.id,
+      requests[0].id,
+      customer.id,
+      'CONFIRMED',
+      [{ serviceId: service.id, professionalId: professional.id }],
+    ),
+  );
+  expect(
+    (await db.waitlistEntry.findUniqueOrThrow({ where: { id: entries[0].id } }))
+      .status,
+  ).toBe('FULFILLED');
+  expect(
+    (await db.waitlistEntry.findUniqueOrThrow({ where: { id: entries[1].id } }))
+      .status,
+  ).toBe('WAITING');
+  expect(
+    (
+      await db.waitlistOpportunity.findUniqueOrThrow({
+        where: { id: opportunity.id },
+      })
+    ).status,
+  ).toBe('OFFERED');
   const foreign = await db.professionalAvailability.create({
     data: {
       companyId: a.company.id,
