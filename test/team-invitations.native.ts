@@ -5,6 +5,10 @@ import { Pool } from 'pg';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { nativeTarget } from './support/native-postgres.js';
+import { TeamService } from '../src/team/team.service.js';
+import { OperationsService } from '../src/operations/operations.service.js';
+import { CommissionsService } from '../src/operations/commissions.service.js';
+import { TeamMembershipService } from '../src/team/team-membership.service.js';
 import { TeamInvitationsService } from '../src/team/team-invitations.service.js';
 import { AuthConfig } from '../src/auth/auth.config.js';
 import { AuthRateLimit } from '../src/auth/auth-rate-limit.service.js';
@@ -408,4 +412,421 @@ test('uncertain SMTP result is distinct from delivery and is not blindly retried
   await expect(
     service.preview({ token: x.token }, 'revoked'),
   ).rejects.toThrow();
+});
+
+async function linkedProfessional() {
+  const x = await invite(b.user.email, 'PROFESSIONAL');
+  await service.accept(
+    { token: x.token, mode: 'EXISTING', password },
+    'state-setup',
+  );
+  return db.membership.findUniqueOrThrow({
+    where: { userId_companyId: { userId: b.user.id, companyId: a.company.id } },
+    include: { professionalProfile: true },
+  });
+}
+const membershipState = new TeamMembershipService(db as never, rights);
+test('team deactivation is tenant-scoped, revokes only selected-tenant sessions/push and preserves user/profile/rights', async () => {
+  const target = await linkedProfessional(),
+    future = new Date(Date.now() + 86400000);
+  const sessions = await Promise.all(
+    [a, b].map((scope) =>
+      db.authSession.create({
+        data: {
+          userId: b.user.id,
+          selectedCompanyId: scope.company.id,
+          credentialHash: '0'.repeat(64),
+          expiresAt: future,
+          refreshExpiresAt: future,
+        },
+      }),
+    ),
+  );
+  const device = await db.globalPushSubscription.create({
+    data: {
+      userId: b.user.id,
+      endpointHash: randomBytes(32).toString('hex'),
+      vapidPublicKey: Buffer.alloc(65, 4).toString('base64url'),
+    },
+  });
+  await db.globalPushAuthorization.createMany({
+    data: [a, b].map((scope) => ({
+      subscriptionId: device.id,
+      userId: b.user.id,
+      companyId: scope.company.id,
+    })),
+  });
+  await expect(
+    membershipState.state(b.actor, target.id, {
+      active: false,
+      expectedActive: true,
+      reasonCode: 'SECURITY_INCIDENT',
+    }),
+  ).rejects.toThrow();
+  await expect(
+    membershipState.state(a.actor, a.actor.membershipId, {
+      active: false,
+      expectedActive: true,
+      reasonCode: 'SECURITY_INCIDENT',
+    }),
+  ).rejects.toThrow();
+  await Promise.all(
+    [0, 1].map(() =>
+      membershipState.state(a.actor, target.id, {
+        active: false,
+        expectedActive: true,
+        reasonCode: 'STAFF_DEPARTURE',
+      }),
+    ),
+  );
+  expect(
+    (await db.membership.findUniqueOrThrow({ where: { id: target.id } }))
+      .isActive,
+  ).toBe(false);
+  expect(
+    (
+      await db.membership.findUniqueOrThrow({
+        where: { id: b.actor.membershipId },
+      })
+    ).isActive,
+  ).toBe(true);
+  expect(
+    (await db.user.findUniqueOrThrow({ where: { id: b.user.id } })).isActive,
+  ).toBe(true);
+  expect(
+    (await db.user.findUniqueOrThrow({ where: { id: b.user.id } }))
+      .passwordHash,
+  ).toBe(b.user.passwordHash);
+  expect(
+    (
+      await db.professionalProfile.findUniqueOrThrow({
+        where: { id: target.professionalProfile!.id },
+      })
+    ).active,
+  ).toBe(true);
+  expect(
+    (await db.authSession.findUniqueOrThrow({ where: { id: sessions[0].id } }))
+      .revokedAt,
+  ).not.toBeNull();
+  expect(
+    (await db.authSession.findUniqueOrThrow({ where: { id: sessions[1].id } }))
+      .revokedAt,
+  ).toBeNull();
+  expect(
+    (
+      await db.globalPushAuthorization.findUniqueOrThrow({
+        where: {
+          subscriptionId_companyId: {
+            subscriptionId: device.id,
+            companyId: a.company.id,
+          },
+        },
+      })
+    ).active,
+  ).toBe(false);
+  expect(
+    (
+      await db.globalPushAuthorization.findUniqueOrThrow({
+        where: {
+          subscriptionId_companyId: {
+            subscriptionId: device.id,
+            companyId: b.company.id,
+          },
+        },
+      })
+    ).active,
+  ).toBe(true);
+  expect(
+    await db.administrativeAudit.count({
+      where: { action: 'TEAM_MEMBERSHIP_STATE_CHANGED' },
+    }),
+  ).toBe(1);
+  await membershipState.state(a.actor, target.id, {
+    active: true,
+    expectedActive: false,
+    reasonCode: 'STAFF_RETURN',
+  });
+  expect(
+    (await db.membership.findUniqueOrThrow({ where: { id: target.id } }))
+      .restrictedCapabilities,
+  ).toEqual(['refunds']);
+  expect(
+    (
+      await db.globalPushAuthorization.findUniqueOrThrow({
+        where: {
+          subscriptionId_companyId: {
+            subscriptionId: device.id,
+            companyId: a.company.id,
+          },
+        },
+      })
+    ).active,
+  ).toBe(false);
+  expect(
+    (await db.authSession.findUniqueOrThrow({ where: { id: sessions[0].id } }))
+      .revokedAt,
+  ).not.toBeNull();
+  expect(
+    await db.administrativeAudit.count({
+      where: { action: 'TEAM_MEMBERSHIP_STATE_CHANGED' },
+    }),
+  ).toBe(2);
+});
+test('professional open work requires explicit acknowledgement and is never auto-cancelled by offboarding', async () => {
+  const target = await linkedProfessional(),
+    proId = target.professionalProfile!.id,
+    companyId = a.company.id;
+  const svc = await db.service.create({
+      data: {
+        companyId,
+        name: 'Serviço fictício',
+        durationMinutes: 30,
+        priceCents: 100,
+      },
+    }),
+    customer = await db.customerProfile.create({
+      data: { companyId, name: 'Cliente fictício' },
+    }),
+    start = new Date(Date.now() + 86400000),
+    end = new Date(start.getTime() + 1800000);
+  const booking = await db.bookingRequest.create({
+    data: {
+      companyId,
+      customerId: customer.id,
+      status: 'CONFIRMED',
+      idempotencyKey: randomUUID(),
+      holdExpiresAt: new Date(start.getTime() + 3600000),
+      termsVersion: 'qa',
+      privacyVersion: 'qa',
+      items: {
+        create: {
+          serviceId: svc.id,
+          professionalId: proId,
+          serviceName: svc.name,
+          priceCents: 100,
+          durationMinutes: 30,
+          startsAt: start,
+          endsAt: end,
+        },
+      },
+    },
+  });
+  const sale = await db.posSale.create({
+    data: {
+      companyId,
+      idempotencyKey: randomUUID(),
+      requestHash: '0'.repeat(64),
+      openedById: a.user.id,
+      status: 'IN_PROGRESS',
+      subtotalCents: 100,
+      totalCents: 100,
+      lines: {
+        create: {
+          serviceId: svc.id,
+          professionalId: proId,
+          name: svc.name,
+          unitPriceCents: 100,
+          quantity: 1,
+          startedAt: new Date(),
+        },
+      },
+    },
+  });
+  expect(await membershipState.preview(a.actor, target.id)).toMatchObject({
+    scheduledItems: 1,
+    openSaleLines: 1,
+  });
+  await expect(
+    membershipState.state(a.actor, target.id, {
+      active: false,
+      expectedActive: true,
+      reasonCode: 'STAFF_DEPARTURE',
+    }),
+  ).rejects.toThrow();
+  expect(
+    (await db.membership.findUniqueOrThrow({ where: { id: target.id } }))
+      .isActive,
+  ).toBe(true);
+  await membershipState.state(a.actor, target.id, {
+    active: false,
+    expectedActive: true,
+    reasonCode: 'SECURITY_INCIDENT',
+    acknowledgeOpenWork: true,
+  });
+  expect(
+    (await db.bookingRequest.findUniqueOrThrow({ where: { id: booking.id } }))
+      .status,
+  ).toBe('CONFIRMED');
+  expect(
+    (await db.posSale.findUniqueOrThrow({ where: { id: sale.id } })).status,
+  ).toBe('IN_PROGRESS');
+  expect(await db.posCommission.count()).toBe(0);
+});
+test('reactivation respects plan/disabled accounts and failed state audit rolls back membership and sessions', async () => {
+  const target = await linkedProfessional();
+  const future = new Date(Date.now() + 86400000),
+    session = await db.authSession.create({
+      data: {
+        userId: b.user.id,
+        selectedCompanyId: a.company.id,
+        credentialHash: '0'.repeat(64),
+        expiresAt: future,
+        refreshExpiresAt: future,
+      },
+    });
+  await pool.query(
+    `CREATE FUNCTION qa_fail_state_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='TEAM_MEMBERSHIP_STATE_CHANGED' THEN RAISE EXCEPTION 'QA_FAIL'; END IF; RETURN NEW; END $$;CREATE TRIGGER qa_fail_state_audit BEFORE INSERT ON "AdministrativeAudit" FOR EACH ROW EXECUTE FUNCTION qa_fail_state_audit()`,
+  );
+  try {
+    await expect(
+      membershipState.state(a.actor, target.id, {
+        active: false,
+        expectedActive: true,
+        reasonCode: 'SECURITY_INCIDENT',
+      }),
+    ).rejects.toThrow();
+    expect(
+      (await db.membership.findUniqueOrThrow({ where: { id: target.id } }))
+        .isActive,
+    ).toBe(true);
+    expect(
+      (await db.authSession.findUniqueOrThrow({ where: { id: session.id } }))
+        .revokedAt,
+    ).toBeNull();
+  } finally {
+    await pool.query(
+      'DROP TRIGGER qa_fail_state_audit ON "AdministrativeAudit";DROP FUNCTION qa_fail_state_audit()',
+    );
+  }
+  await membershipState.state(a.actor, target.id, {
+    active: false,
+    expectedActive: true,
+    reasonCode: 'STAFF_DEPARTURE',
+  });
+  const other = await invite();
+  await service.accept(
+    { token: other.token, mode: 'NEW', name: 'Fictício', password },
+    'state-quota',
+  );
+  await expect(
+    membershipState.state(a.actor, target.id, {
+      active: true,
+      expectedActive: false,
+      reasonCode: 'STAFF_RETURN',
+    }),
+  ).rejects.toThrow();
+  expect(
+    (await db.membership.findUniqueOrThrow({ where: { id: target.id } }))
+      .isActive,
+  ).toBe(false);
+  await db.user.update({ where: { id: b.user.id }, data: { isActive: false } });
+  await expect(
+    membershipState.state(a.actor, target.id, {
+      active: true,
+      expectedActive: false,
+      reasonCode: 'CORRECTION',
+    }),
+  ).rejects.toThrow();
+});
+
+test('deactivation and reactivation preserve an actually performed paid sale, commission and complete financial history', async () => {
+  const target = await linkedProfessional(),
+    proId = target.professionalProfile!.id,
+    companyId = a.company.id,
+    ops = new OperationsService(db as never, rights),
+    commissions = new CommissionsService(db as never, ops);
+  const svc = await db.service.create({
+    data: {
+      companyId,
+      name: 'Atendimento fictício histórico',
+      priceCents: 10000,
+      durationMinutes: 30,
+      professionalLinks: { create: { professionalId: proId } },
+    },
+  });
+  await commissions.rules(a.actor, {
+    professionalId: proId,
+    serviceId: svc.id,
+    percentBps: 2000,
+  });
+  const sale = await ops.openSale(a.actor, { idempotencyKey: randomUUID() });
+  await ops.addLine(a.actor, sale.id, {
+    serviceId: svc.id,
+    professionalId: proId,
+  });
+  const line = await db.posSaleLine.findFirstOrThrow({
+    where: { saleId: sale.id },
+  });
+  await ops.lineAction(a.actor, line.id, 'start');
+  await ops.lineAction(a.actor, line.id, 'complete');
+  await ops.cashOpen(a.actor, { openingCents: 0 });
+  await ops.receive(a.actor, sale.id, {
+    idempotencyKey: randomUUID(),
+    amountCents: 10000,
+    method: 'CASH',
+    confirmed: true,
+  });
+  await ops.finalize(a.actor, sale.id);
+  const actor = {
+    companyId,
+    userId: b.user.id,
+    membershipId: target.id,
+    role: 'PROFESSIONAL' as const,
+  };
+  expect((await commissions.list(actor)).commissions[0].amountCents).toBe(2000);
+  async function financialSnapshot() {
+    return {
+      sale: await db.posSale.findUniqueOrThrow({
+        where: { id: sale.id },
+        include: {
+          lines: true,
+          payments: true,
+          refunds: true,
+          commissions: { include: { adjustments: true, payouts: true } },
+          audit: true,
+        },
+      }),
+      cash: await db.posCashSession.findMany({
+        where: { companyId },
+        orderBy: { id: 'asc' },
+      }),
+    };
+  }
+  const before = await financialSnapshot(),
+    userCount = await db.user.count(),
+    profileCount = await db.professionalProfile.count();
+  await membershipState.state(a.actor, target.id, {
+    active: false,
+    expectedActive: true,
+    reasonCode: 'STAFF_DEPARTURE',
+  });
+  await expect(commissions.list(actor)).rejects.toThrow();
+  await expect(ops.board(actor)).rejects.toThrow();
+  expect(await financialSnapshot()).toEqual(before);
+  await new TeamService(db as never).restrictions(a.actor, target.id, {
+    restrictedCapabilities: ['pos', 'refunds', 'reports'],
+    reason: 'ACCESS_REVIEW',
+  });
+  await membershipState.state(a.actor, target.id, {
+    active: true,
+    expectedActive: false,
+    reasonCode: 'STAFF_RETURN',
+  });
+  expect(await financialSnapshot()).toEqual(before);
+  await expect(commissions.list(actor)).rejects.toThrow();
+  await expect(ops.board(actor)).rejects.toThrow();
+  expect((await commissions.list(a.actor)).commissions[0].amountCents).toBe(
+    2000,
+  );
+  expect(await db.user.count()).toBe(userCount);
+  expect(await db.professionalProfile.count()).toBe(profileCount);
+  expect(
+    (await db.membership.findUniqueOrThrow({ where: { id: target.id } }))
+      .restrictedCapabilities,
+  ).toEqual(['pos', 'refunds', 'reports']);
+  expect(
+    await db.administrativeAudit.count({
+      where: { action: 'TEAM_MEMBERSHIP_STATE_CHANGED', entityId: target.id },
+    }),
+  ).toBe(2);
 });

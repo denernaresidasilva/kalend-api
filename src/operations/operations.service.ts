@@ -29,6 +29,13 @@ export type Sale = Prisma.PosSaleGetPayload<{ include: typeof baseSaleInclude }>
 export class OperationsService {
   constructor(@Inject(PrismaService) private readonly db: PrismaService, @Inject(EntitlementsService) private readonly entitlements: EntitlementsService) {}
   private role(actor: Operator, allowed: string[]) { if (!allowed.includes(actor.role)) throw new ForbiddenException('Operação não autorizada para seu papel.'); }
+  async assertRead(actor: Operator, allowed: string[], capabilities: readonly Capability[] = []) {
+    this.role(actor, allowed);
+    const member = await this.db.membership.findFirst({ where: { id: actor.membershipId, companyId: actor.companyId, userId: actor.userId, role: actor.role as never, isActive: true, user: { isActive: true }, company: { isActive: true, administrativeStatus: 'ACTIVE' } } });
+    if (!member) throw new ForbiddenException('Vínculo da operação não está mais ativo.');
+    assertCapabilities(member, [...capabilities, ...(actor.requiredCapabilities ?? [])]);
+    await this.entitlements.current(actor.companyId);
+  }
   async change<T>(actor: Operator, allowed: string[], work: (tx: Tx) => Promise<T>) {
     this.role(actor, allowed);
     return withBillingConflictRetry(() => this.db.$transaction(async tx => {
@@ -57,7 +64,7 @@ export class OperationsService {
   }
   private async openCash(tx: Tx, companyId: string) { const cash = await tx.posCashSession.findFirst({ where: { companyId, closedAt: null } }); if (!cash) throw new ConflictException('Abra o caixa antes de registrar recebimentos ou estornos.'); return cash; }
   async board(actor: Operator) {
-    this.role(actor, workers);
+    await this.assertRead(actor, workers, ['pos']);
     const sales = await this.db.posSale.findMany({ where: { companyId: actor.companyId, ...(actor.role === 'PROFESSIONAL' ? { lines: { some: { professional: { membershipId: actor.membershipId } } } } : {}) }, include: saleInclude, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 100 });
     if (actor.role === 'PROFESSIONAL') return { cash: null, sales: sales.map(s => ({ id: s.id, status: s.status, customer: s.customer ? { name: s.customer.name } : null, lines: s.lines.filter(l => l.professional?.membershipId === actor.membershipId).map(l => ({ id: l.id, name: l.name, quantity: l.quantity, startedAt: l.startedAt, completedAt: l.completedAt, voidedAt: l.voidedAt, serviceId: l.serviceId })) })) };
     const cash = await this.db.posCashSession.findFirst({ where: { companyId: actor.companyId, closedAt: null } });
@@ -65,7 +72,7 @@ export class OperationsService {
     return { cash, closed, sales: sales.map(s => ({ ...s, receivedCents: netReceived(s.payments, s.refunds) })) };
   }
   async catalog(actor: Operator) {
-    this.role(actor, cashiers);
+    await this.assertRead(actor, cashiers, ['pos']);
     const [products, services, professionals, coupons] = await Promise.all([
       this.db.posProduct.findMany({ where: { companyId: actor.companyId,giftCard:{is:null} }, orderBy: { name: 'asc' } }),
       this.db.service.findMany({ where: { companyId: actor.companyId, active: true }, select: { id: true, name: true, priceCents: true } }),

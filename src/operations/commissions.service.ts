@@ -21,6 +21,7 @@ export class CommissionsService {
  }
  async list(actor: Operator){
   if(!['OWNER','ADMIN','PROFESSIONAL'].includes(actor.role))throw new BadRequestException('Papel sem acesso às comissões.');
+  await this.ops.assertRead(actor,['OWNER','ADMIN','PROFESSIONAL'],['reports']);
   const own=actor.role==='PROFESSIONAL'?{professional:{membershipId:actor.membershipId}}:{};
   const rows=await this.db.posCommission.findMany({where:{companyId:actor.companyId,...own},include:{professional:{select:{displayName:true}},line:{select:{name:true}},adjustments:{orderBy:{createdAt:'asc'}},payouts:{orderBy:{createdAt:'asc'}}},orderBy:{createdAt:'desc'},take:200});
   const sales=await this.db.posSale.findMany({where:{companyId:actor.companyId,status:{in:['OPEN','IN_PROGRESS','AWAITING_PAYMENT']}},include:{customer:{select:{id:true,name:true}},lines:{include:{professional:{select:{id:true,membershipId:true,displayName:true}}},orderBy:{createdAt:'asc'}},payments:true,refunds:true}});

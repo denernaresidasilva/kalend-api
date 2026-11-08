@@ -3,6 +3,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { AuthOriginGuard } from '../auth/auth.guard.js';
 import { CommunicationModule } from '../communication/communication.module.js';
 import { SecretVault } from '../billing/secret-vault.js';
+import { TeamMembershipService } from './team-membership.service.js';
 import { TeamInvitationsService } from './team-invitations.service.js';
 import {
   Body,
@@ -30,6 +31,8 @@ export class TeamController {
     @Inject(TeamService) private readonly service: TeamService,
     @Inject(TeamInvitationsService)
     private readonly invites: TeamInvitationsService,
+    @Inject(TeamMembershipService)
+    private readonly memberships: TeamMembershipService,
   ) {}
   @Get() list(@Req() req: AuthRequest, @Query() query: Record<string, string>) {
     return this.service.list(operator(req), query);
@@ -49,6 +52,20 @@ export class TeamController {
     @Body() body: unknown,
   ) {
     return this.invites.revoke(operator(req), id, body);
+  }
+  @Get(':id/state') statePreview(
+    @Req() req: AuthRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() q: Record<string, string>,
+  ) {
+    return this.memberships.preview(operator(req), id, q);
+  }
+  @Post(':id/state') state(
+    @Req() req: AuthRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.memberships.state(operator(req), id, body);
   }
   @Post(':id/restrictions') restrictions(
     @Req() req: AuthRequest,
@@ -75,7 +92,12 @@ export class TeamInvitationAcceptanceController {
 @Module({
   imports: [BillingModule, AuthModule, CommunicationModule],
   controllers: [TeamController, TeamInvitationAcceptanceController],
-  providers: [TeamService, TeamInvitationsService, SecretVault],
+  providers: [
+    TeamService,
+    TeamInvitationsService,
+    TeamMembershipService,
+    SecretVault,
+  ],
   exports: [TeamInvitationsService],
 })
 export class TeamModule {}

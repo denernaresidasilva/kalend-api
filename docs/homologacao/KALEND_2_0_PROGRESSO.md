@@ -14,11 +14,11 @@
 | 8 | Atribuição de campanhas | IMPLEMENTADA E TESTADA LOCALMENTE; NÃO PUBLICADA — pós-auditoria 07/11 |
 | 9 | Múltiplas unidades | NÃO INICIADA |
 | 10 | Widget de agendamento | IMPLEMENTADO E TESTADO LOCALMENTE; NÃO PUBLICADO — pós-auditoria 07/11 |
-| 11 | Anamnese e documentos | FORMULÁRIOS/CONSENTIMENTO/DOCUMENTO JSON PRIVADO EM VALIDAÇÃO LOCAL — registro14; anexos/assinatura qualificada pendentes |
+| 11 | Anamnese e documentos | FORMULÁRIOS/CONSENTIMENTO/DOCUMENTO JSON PRIVADO TESTADOS LOCALMENTE — registro14; anexos/assinatura qualificada pendentes |
 | 12 | Avaliações | IMPLEMENTADAS E TESTADAS LOCALMENTE; NÃO PUBLICADAS — pós-auditoria registro10 |
 | 13 | Recursos compartilhados | AGENDA E OCUPAÇÃO PDV IMPLEMENTADAS/TESTADAS LOCALMENTE; NÃO PUBLICADAS — registro13 |
-| 14 | Evolução PWA | NÃO INICIADA |
-| 15 | Monetização por plano | DIREITOS DE MÓDULOS IMPLEMENTADOS; FORMULÁRIOS EM VALIDAÇÃO; ADICIONAIS/FRANQUIAS PENDENTES |
+| 14 | Evolução PWA | OFFLINE PÚBLICO/PRIVACIDADE/ATUALIZAÇÃO ENTRE ABAS TESTADOS LOCALMENTE — registro15; hardware/Push externos pendentes |
+| 15 | Monetização por plano | DIREITOS DE MÓDULOS E FORMULÁRIOS TESTADOS LOCALMENTE; ADICIONAIS/FRANQUIAS PENDENTES |
 | 16 | Experiência visual | NÃO INICIADA |
 | 17 | Testes integrados | EM DESENVOLVIMENTO |
 | 18 | Git e publicação | EM DESENVOLVIMENTO |
