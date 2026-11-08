@@ -12,7 +12,7 @@
 | 6 | Estoque | PUBLICADO EM DEV, NÃO HOMOLOGADO INTEGRALMENTE — fase 6 e K-08 |
 | 7 | Inteligência do negócio | IMPLEMENTAÇÃO LOCAL EM VALIDAÇÃO; despesas/fluxo/contribuição — registro pós-auditoria 9 |
 | 8 | Atribuição de campanhas | IMPLEMENTADA E TESTADA LOCALMENTE; NÃO PUBLICADA — pós-auditoria 07/11 |
-| 9 | Múltiplas unidades | NÃO INICIADA |
+| 9 | Múltiplas unidades | FUNDAÇÃO LOCAL EM DESENVOLVIMENTO; adicionais bloqueados até escopo operacional completo — registro18 |
 | 10 | Widget de agendamento | IMPLEMENTADO E TESTADO LOCALMENTE; NÃO PUBLICADO — pós-auditoria 07/11 |
 | 11 | Anamnese e documentos | FORMULÁRIOS/CONSENTIMENTO/DOCUMENTO JSON PRIVADO TESTADOS LOCALMENTE — registro14; anexos/assinatura qualificada pendentes |
 | 12 | Avaliações | IMPLEMENTADAS E TESTADAS LOCALMENTE; NÃO PUBLICADAS — pós-auditoria registro10 |

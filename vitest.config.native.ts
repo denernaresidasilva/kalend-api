@@ -7,6 +7,7 @@ export default defineConfig({
       'test/bookings.native.ts',
       'test/team-security.native.ts',
       'test/team-invitations.native.ts',
+      'test/units.native.ts',
       'test/widget.native.ts',
       'test/campaigns.native.ts',
       'test/intelligence.native.ts',

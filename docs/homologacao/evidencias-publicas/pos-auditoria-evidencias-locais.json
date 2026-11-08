@@ -5,20 +5,20 @@
   "date": "2026-11-08",
   "apiUnit": {
     "passed": 1012,
-    "log": "/tmp/kalend-resumed-team-api-unit.log"
+    "log": "/tmp/kalend-units-api-unit1.log"
   },
   "webUnit": {
     "passed": 431,
-    "log": "/tmp/kalend-resumed-team-web-unit.log"
+    "log": "/tmp/kalend-units-web-unit1.log"
   },
   "apiE2E": {
     "passed": 257,
     "log": "/tmp/kalend-resumed-team-e2e.log"
   },
   "nativeFull": {
-    "passed": 200,
-    "log": "/tmp/kalend-resumed-team-native-full.log",
-    "scope": "fresh after restart, including membership state and actual financial history preservation"
+    "passed": 206,
+    "log": "/tmp/kalend-units-foundation-native-full1.log",
+    "scope": "15 files; additional units remain blocked drafts"
   },
   "nativeDirected": {
     "intelligence": {
@@ -52,6 +52,10 @@
     "teamMembershipState": {
       "passed": 11,
       "log": "/tmp/kalend-resumed-team-state-native2.log"
+    },
+    "unitFoundation": {
+      "passed": 6,
+      "log": "/tmp/kalend-units-foundation-native1.log"
     }
   },
   "smokes": {
@@ -238,6 +242,24 @@
       ],
       "failures": [],
       "scope": "fresh directed local scenario after notebook restart; base7 included"
+    },
+    "unitFoundation": {
+      "results": [
+        {
+          "case": "OWNER_REAL_FORM_DEFAULT_UNIT_AND_PLAN_COUNT_WITH_INACTIVE_DRAFT",
+          "status": "PASS"
+        },
+        {
+          "case": "REAL_RENAME_ARCHIVE_HISTORY_LITERAL_TEXT_AND_EIGHT_WIDTHS",
+          "status": "PASS"
+        },
+        {
+          "case": "TENANT_ROLE_BODY_SCOPE_AND_ADDITIONAL_OPERATIONAL_ACTIVATION_UNAVAILABLE",
+          "status": "PASS"
+        }
+      ],
+      "failures": [],
+      "operationalMultiUnitModuleComplete": false
     }
   },
   "planModulesBrowser": {

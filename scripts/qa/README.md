@@ -85,3 +85,7 @@ Diagnóstico opcional `KALEND_QA_KEEP_FAILURE=true` mantém serviços loopback d
 Após reboot, o cache de ferramentas pode ficar fora de /tmp: `KALEND_PG_BIN=/home/guest/.cache/kalend-qa/postgresql-16.15/root/usr/lib/postgresql/16/bin`. São pacotes oficiais bookworm extraídos localmente com SHA256 conferido; nenhum serviço PostgreSQL do sistema foi instalado. Clusters e dados seguem novos/isolados, não reutilizar DEV/PROD.
 
 O recorte team-invitations inclui desativação/reativação: proprietário revoga vínculo A, a sessão Web A perde acesso, uma sessão independente do mesmo usuário em B continua, e reativação exige novo login sem recuperar o refresh revogado. Não altera identidade global nem cancela agendamentos/financeiro.
+
+### Fundação de unidades (parcial)
+
+`KALEND_QA_SCENARIO=unit-foundation npm run qa:smoke` prova cadastro/rename/archive de unidades inativas, limite real, oito larguras e tenant/perfis. O plano fictício tem multi_units/maxUnits3. O JSON declara operationalMultiUnitModuleComplete=false; não comprova agenda/caixa/estoque por filial. A ativação adicional continua bloqueada pelo banco até integração completa. `full` inclui este recorte sem substituir a futura homologação operacional multiunidades.

@@ -111,6 +111,7 @@ model User {
 }
 
 model Company {
+ businessUnits BusinessUnit[]
  teamInvitations TeamInvitation[]
  intakeForms IntakeForm[]
  sharedResources SharedResource[]
@@ -2176,4 +2177,24 @@ model TeamInvitation {
  @@index([companyId,id])
  @@index([deliveryStatus,expiresAt])
  @@index([companyId,email])
+}
+
+
+// Legacy operational records belong to the default unit; no financial backfill.
+// Additional units remain inactive drafts until all operational paths carry unit scope.
+model BusinessUnit {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ name String
+ slug String
+ isDefault Boolean @default(false)
+ active Boolean @default(false)
+ activatedAt DateTime?
+ archivedAt DateTime?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade,onUpdate:NoAction)
+ @@unique([id,companyId])
+ @@unique([companyId,slug])
+ @@index([companyId,archivedAt,id])
 }
