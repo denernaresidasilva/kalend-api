@@ -42,6 +42,7 @@ const identitySelect = {
   isSuperAdmin: true,
 } as const;
 const membershipSelect = {
+  unitAccessMode:true,
   restrictedCapabilities: true,
   id: true,
   role: true,

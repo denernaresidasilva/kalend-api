@@ -5,9 +5,9 @@ import type { AuthRequest } from '../auth/auth.types.js';
 const companyId = '11111111-1111-4111-8111-111111111111';
 function setup(role = 'OWNER') {
   const identity = { user: { id: 'qa-user' }, session: { id: 'qa-session', selectedCompanyId: companyId } };
-  const auth = { authenticate: vi.fn().mockResolvedValue(identity), membership: vi.fn().mockResolvedValue({ id: 'qa-member', role }) };
+  const auth = { authenticate: vi.fn().mockResolvedValue(identity), membership: vi.fn().mockResolvedValue({ id: 'qa-member', role,unitAccessMode:'ALL' }) };
   const entitlements = { current: vi.fn().mockResolvedValue({}) };
-  const prisma = { professionalProfile: { findFirst: vi.fn().mockResolvedValue({ id: 'qa-professional' }) } };
+  const prisma = {businessUnit:{findFirst:vi.fn().mockResolvedValue({id:'qa-main',isDefault:true})}, professionalProfile: { findFirst: vi.fn().mockResolvedValue({ id: 'qa-professional' }) } };
   const service = new BookingEventsService(auth as never, entitlements as never, prisma as never);
   const req = { auth: identity, tenant: { companyId, role, membershipId: 'qa-member' }, headers: { cookie: '__Host-kalend_access=private-test-token' } } as AuthRequest;
   const events = (service as unknown as { events: EventEmitter }).events;
@@ -59,4 +59,15 @@ it('limits simultaneous connections and releases listeners on disconnect', async
   } finally { subs.forEach(s => s.unsubscribe()); }
   expect(events.listenerCount('change')).toBe(0);
   await expect(firstValueFrom(service.stream(req))).resolves.toHaveProperty('type', 'booking-change');
+});
+
+it('closes an existing stream when another tab selects a different unit',async()=>{
+ const {service,req,identity}=setup();
+ Object.assign(identity.session,{selectedUnitId:'11111111-1111-4111-8111-222222222222'});
+ await expect(firstValueFrom(service.stream(req))).rejects.toThrow('unidade da sessão mudou');
+});
+it('revalidates unit grants before emitting even an unchanged-company heartbeat',async()=>{
+ const {service,req,prisma}=setup();
+ prisma.businessUnit.findFirst.mockResolvedValue(null as never);
+ await expect(firstValueFrom(service.stream(req))).rejects.toThrow('Unidade não autorizada');
 });

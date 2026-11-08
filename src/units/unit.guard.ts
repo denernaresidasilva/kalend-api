@@ -19,10 +19,10 @@ export class UnitGuard implements CanActivate {
   async canActivate(context: ExecutionContext) {
     const req = context.switchToHttp().getRequest<AuthRequest>();
     if (!req.auth || !req.tenant) throw new ForbiddenException();
-    const scope = await this.units.operation(
-      req.auth,
-      req.headers['x-kalend-unit'],
-    );
+    // EventSource cannot send a custom header. Only this SSE route accepts
+    // the expected context in its query; authorization still comes from the session.
+    const expected=req.headers['x-kalend-unit']??(req.method==='GET'&&req.path==='/booking/events'?req.query.unit:undefined);
+    const scope = await this.units.operation(req.auth,expected);
     if (
       scope.companyId !== req.tenant.companyId ||
       scope.membershipId !== req.tenant.membershipId ||

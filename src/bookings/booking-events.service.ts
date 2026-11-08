@@ -1,3 +1,4 @@
+import {assertUnitAccess} from '../units/unit-domain.js';
 import { ForbiddenException, HttpException, Inject, Injectable, Logger, type MessageEvent, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import pg from 'pg';
@@ -59,7 +60,7 @@ export class BookingEventsService implements OnModuleInit, OnModuleDestroy {
   }
 
   stream(req: AuthRequest): Observable<MessageEvent> {
-    const expected = { userId: req.auth.user.id, companyId: req.tenant!.companyId, membershipId: req.tenant!.membershipId, role: req.tenant!.role };
+    const expected = { userId: req.auth.user.id, companyId: req.tenant!.companyId, membershipId: req.tenant!.membershipId, role: req.tenant!.role,unitId:req.tenant!.unitId??null };
     const sessionId = req.auth.session.id;
     return new Observable<MessageEvent>((subscriber) => {
       const count = this.connections.get(sessionId) ?? 0;
@@ -73,8 +74,10 @@ export class BookingEventsService implements OnModuleInit, OnModuleDestroy {
         concatMap(async (event) => {
           const identity = await this.auth.authenticate(readCookie(req, ACCESS_COOKIE));
           if (identity.user.id !== expected.userId || identity.session.selectedCompanyId !== expected.companyId) throw new ForbiddenException('O contexto da sessão mudou.');
+          if((identity.session.selectedUnitId??null)!==expected.unitId)throw new ForbiddenException('A unidade da sessão mudou.');
           const membership = await this.auth.membership(identity.user.id, expected.companyId);
           if (membership.id !== expected.membershipId || membership.role !== expected.role) throw new ForbiddenException('O vínculo da sessão mudou.');
+          await assertUnitAccess(this.prisma,{companyId:expected.companyId,userId:expected.userId,membershipId:expected.membershipId,role:expected.role,unitId:expected.unitId},membership);
           await this.entitlements.current(expected.companyId);
           if ('change' in event && expected.role === 'PROFESSIONAL') {
             const professional = await this.prisma.professionalProfile.findFirst({ where: { companyId: expected.companyId, membershipId: membership.id, active: true }, select: { id: true } });
