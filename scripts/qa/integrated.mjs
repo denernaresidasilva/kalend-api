@@ -65,7 +65,7 @@ const children = [],
   results = [];
 let proxy, apiProxy, db, browser;
 const technicalScenario=process.env.KALEND_QA_SCENARIO??'full';
-if(!['full','plan-modules','intake'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
+if(!['full','plan-modules','intake','pwa-update'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
 const inheritedPath = process.env.PATH;
 const freePort = async () => {
   const s = httpServer();
@@ -794,10 +794,11 @@ try {
     await runIntakeSmoke(root);
     }
     if(technicalScenario==='intake'){const {runIntakeSmoke}=await import('./intake.mjs');await runIntakeSmoke(root);}
-    if(technicalScenario!=='intake'){
+    if(['full','plan-modules'].includes(technicalScenario)){
     const {runPlanModulesSmoke}=await import('./plan-modules.mjs');
     await runPlanModulesSmoke(root);
     }
+    if(['full','pwa-update'].includes(technicalScenario)){const {runPwaUpdateSmoke}=await import('./pwa-update.mjs');await runPwaUpdateSmoke(root);}
     const recoveryContext = await browser.newContext({
         ignoreHTTPSErrors: true,
         viewport: { width: 390, height: 844 },
@@ -873,7 +874,7 @@ try {
         {
           environment: 'EXCLUSIVE_LOCAL_QA',
           technicalScenario,
-          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules']:technicalScenario==='intake'?['intake']:['plan-modules'],
+          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules','pwa-update']:[technicalScenario],
           results,
           officialHomologation: false,
         },

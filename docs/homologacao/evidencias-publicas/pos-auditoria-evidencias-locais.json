@@ -8,12 +8,12 @@
     "log": "/tmp/kalend-intake-unit-full3.log"
   },
   "webUnit": {
-    "passed": 424,
-    "log": "/tmp/kalend-intake-web-unit1.log"
+    "passed": 429,
+    "log": "/tmp/kalend-pwa-web-unit2.log"
   },
   "apiE2E": {
     "passed": 257,
-    "log": "/tmp/kalend-plan-modules-e2e1.log"
+    "log": "/tmp/kalend-intake-e2e2.log"
   },
   "nativeFull": {
     "passed": 188,
@@ -190,6 +190,24 @@
         }
       ],
       "failures": []
+    },
+    "pwaUpdate": {
+      "results": [
+        {
+          "case": "REAL_WORKER_WAITING_AND_CANCELLED_DIRTY_FORM_UPDATE",
+          "status": "PASS"
+        },
+        {
+          "case": "CROSS_TAB_REAL_WRITE_BLOCKS_UPDATE_AND_PERSISTS_AFTER_RELEASE",
+          "status": "PASS"
+        },
+        {
+          "case": "EXPLICIT_UPDATE_RELOAD_AND_PUBLIC_OFFLINE_FALLBACK_WITHOUT_PRIVATE_CACHE",
+          "status": "PASS"
+        }
+      ],
+      "failures": [],
+      "scope": "directed local scenario, base7 included"
     }
   },
   "planModulesBrowser": {

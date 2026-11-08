@@ -69,3 +69,9 @@ TLS, builds e jornadas base de autenticação/recuperação, executando somente 
 helper adicional de planos. O JSON registra explicitamente o recorte. Não é
 substituto do ensaio integrado completo: na validação final usar o cenário padrão
 `full` sem a variável de recorte. Nenhum destes ensaios equivale à QA oficial.
+
+### Anamnese e atualização PWA
+
+Recortes `KALEND_QA_SCENARIO=intake` e `pwa-update` preservam builds/banco/TLS/base real e executam somente o helper indicado. `full` inclui ambos e os demais módulos. Estados privados de login Web do mesmo cluster são reutilizados com checagem de página/identidade para respeitar rate limiting; perfis sem estado entram pelo formulário. Nunca transportar states entre clusters.
+
+`pwa-update.mjs` modifica temporariamente apenas sw.js na cópia Web privada, restaura no finally e prova cancelamento por formulário editado, gravação real entre abas, reload confirmado e offline/cache público. Não modifica sw.js do repositório nem configurações compartilhadas. Não representa instalação em Android/iOS ou entrega Push.
