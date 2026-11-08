@@ -1,0 +1,160 @@
+{
+  "environment": "EXCLUSIVE_LOCAL_QA",
+  "officialHomologation": false,
+  "publication": false,
+  "date": "2026-11-07",
+  "apiUnit": {
+    "passed": 1007,
+    "log": "/tmp/kalend-resources-unit2.log"
+  },
+  "webUnit": {
+    "passed": 422,
+    "log": "/tmp/kalend-occupancy-web-unit1.log"
+  },
+  "apiE2E": {
+    "passed": 257,
+    "log": "/tmp/kalend-plan-modules-e2e1.log"
+  },
+  "nativeFull": {
+    "passed": 182,
+    "log": "/tmp/kalend-occupancy-native-full1.log",
+    "scope": "before sixth personal review privacy test"
+  },
+  "nativeDirected": {
+    "intelligence": {
+      "passed": 5,
+      "log": "/tmp/kalend-bi-native3.log"
+    },
+    "reviews": {
+      "passed": 5,
+      "log": "/tmp/kalend-reviews-native3.log"
+    },
+    "teamSecurityAndPlanAudit": {
+      "passed": 9,
+      "log": "/tmp/kalend-plan-audit-native1.log"
+    },
+    "reviewsPersonalPrivacy": {
+      "passed": 6,
+      "log": "/tmp/kalend-review-privacy-native1.log"
+    },
+    "globalConfigurationAudit": {
+      "passed": 11,
+      "log": "/tmp/kalend-gateway-audit-native1.log"
+    }
+  },
+  "smokes": {
+    "team": {
+      "results": [
+        {
+          "case": "WEB_POLICY_AND_SEPARATE_CASH_RIGHT",
+          "status": "PASS"
+        },
+        {
+          "case": "EXISTING_SESSION_POLICY_REVALIDATION",
+          "status": "PASS"
+        },
+        {
+          "case": "CROSS_TENANT_DENIED",
+          "status": "PASS"
+        },
+        {
+          "case": "GLOBAL_AUDIT_ACCESS_AND_TEAM_LAYOUT",
+          "status": "PASS"
+        }
+      ],
+      "failures": []
+    },
+    "widget": {
+      "results": [
+        {
+          "case": "REAL_WIDGET_SETTINGS_AND_QR_RENDER",
+          "status": "PASS"
+        },
+        {
+          "case": "EXTERNAL_HOST_TEXT_SAFETY_AND_REAL_PUBLIC_BOOKING",
+          "status": "PASS"
+        },
+        {
+          "case": "TENANT_ISOLATION_LAYOUT_AND_DEACTIVATION",
+          "status": "PASS"
+        }
+      ],
+      "failures": []
+    },
+    "campaign": {
+      "results": [
+        {
+          "case": "WEB_CAMPAIGN_CONSENT_BOOKING_ATTENDANCE_MANUAL_RECEIPT",
+          "status": "PASS"
+        },
+        {
+          "case": "IDEMPOTENT_REFUND_AND_NO_ATTRIBUTION_WITHOUT_CONSENT",
+          "status": "PASS"
+        },
+        {
+          "case": "ACCOUNTANT_READ_ONLY_TENANT_SCOPE_AND_EIGHT_WIDTHS",
+          "status": "PASS"
+        }
+      ],
+      "failures": []
+    },
+    "intelligence": {
+      "results": [
+        {
+          "case": "OWNER_REAL_FORM_AND_CASH_FLOW",
+          "status": "PASS"
+        },
+        {
+          "case": "IMMUTABLE_REVERSAL_AND_COMPLETE_FINANCIAL_EXPORT",
+          "status": "PASS"
+        },
+        {
+          "case": "ACCOUNTANT_READ_ONLY_TENANT_SCOPE_AND_EIGHT_WIDTHS",
+          "status": "PASS"
+        }
+      ],
+      "failures": []
+    },
+    "review": {
+      "results": [
+        {
+          "case": "CLIENT_PERFORMED_SERVICE_AND_REAL_REVIEW_FORM",
+          "status": "PASS"
+        },
+        {
+          "case": "EXPLICIT_PUBLIC_CONSENT_AND_MODERATION_PRESERVES_LOW_RATING",
+          "status": "PASS"
+        },
+        {
+          "case": "CONSENT_REVOCATION_TENANT_SCOPE_AND_EIGHT_WIDTHS",
+          "status": "PASS"
+        }
+      ],
+      "failures": []
+    },
+    "resource": {
+      "results": [
+        {
+          "case": "REAL_RESOURCE_ASSIGNMENT_BLOCK_FORM_AND_COMPANY_TIMEZONE",
+          "status": "PASS"
+        },
+        {
+          "case": "POS_PHYSICAL_USE_PREVENTS_OVERLAP_AND_RELEASES_ON_COMPLETION_OR_CANCEL",
+          "status": "PASS"
+        },
+        {
+          "case": "CANCEL_BLOCK_RESTORES_SLOTS_TENANT_ROLES_AND_EIGHT_WIDTHS",
+          "status": "PASS"
+        }
+      ],
+      "failures": []
+    }
+  },
+  "planModulesBrowser": {
+    "status": "IN_VALIDATION",
+    "createdPlanAndRights": "verified by real form and authenticated GET",
+    "editFlow": "PATCH not observed yet; diagnosis in progress",
+    "latestCompletedAttempt": "/tmp/kalend-qa-integrated-cYd9Pu",
+    "officialHomologation": false
+  }
+}

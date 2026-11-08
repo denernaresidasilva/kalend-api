@@ -1,31 +1,31 @@
 # KALEND 2.0 — progresso
 
-Base confirmada em 06/11/2026: API `21f077e`, Web `193fbb1`, develop igual ao remoto. Arquivos locais anteriores preservados. PROD/main fora do escopo.
+Índice reconciliado com a auditoria de 06/11/2026. Base local pós-auditoria: API `e261ebd`, Web `18634eb`; alterações atuais ainda não publicadas. Os SHAs/Actions abaixo são evidências históricas de jornadas delimitadas. PROD/main fora do escopo. Continuidade atual em [IMPLEMENTACAO_POS_AUDITORIA_PROGRESSO.md](IMPLEMENTACAO_POS_AUDITORIA_PROGRESSO.md).
 
 | Fase | Módulo | Estado |
 |---|---|---|
 | 1 | Lista de espera inteligente | HOMOLOGADA EM DEV |
-| 2 | Confirmação, comparecimento e sinal | PUBLICADA EM DEV |
+| 2 | Confirmação, comparecimento e sinal | CONFIRMAÇÃO/REAGENDAMENTO HOMOLOGADOS EM DEV; SINAL DEPENDÊNCIA EXTERNA — evidência na fase 2 |
 | 3 | Assistente IA WhatsApp | DEPENDÊNCIA EXTERNA |
 | 4 | Pacotes e assinaturas de clientes | PUBLICADA EM DEV |
 | 5 | Cartão-presente | HOMOLOGADA EM DEV |
-| 6 | Estoque | EM DESENVOLVIMENTO |
-| 7 | Inteligência do negócio | NÃO INICIADA |
-| 8 | Atribuição de campanhas | NÃO INICIADA |
+| 6 | Estoque | PUBLICADO EM DEV, NÃO HOMOLOGADO INTEGRALMENTE — fase 6 e K-08 |
+| 7 | Inteligência do negócio | IMPLEMENTAÇÃO LOCAL EM VALIDAÇÃO; despesas/fluxo/contribuição — registro pós-auditoria 9 |
+| 8 | Atribuição de campanhas | IMPLEMENTADA E TESTADA LOCALMENTE; NÃO PUBLICADA — pós-auditoria 07/11 |
 | 9 | Múltiplas unidades | NÃO INICIADA |
-| 10 | Widget de agendamento | NÃO INICIADA |
+| 10 | Widget de agendamento | IMPLEMENTADO E TESTADO LOCALMENTE; NÃO PUBLICADO — pós-auditoria 07/11 |
 | 11 | Anamnese e documentos | NÃO INICIADA |
-| 12 | Avaliações | NÃO INICIADA |
-| 13 | Recursos compartilhados | NÃO INICIADA |
+| 12 | Avaliações | IMPLEMENTADAS E TESTADAS LOCALMENTE; NÃO PUBLICADAS — pós-auditoria registro10 |
+| 13 | Recursos compartilhados | AGENDA E OCUPAÇÃO PDV IMPLEMENTADAS/TESTADAS LOCALMENTE; NÃO PUBLICADAS — registro13 |
 | 14 | Evolução PWA | NÃO INICIADA |
-| 15 | Monetização por plano | NÃO INICIADA |
+| 15 | Monetização por plano | DIREITOS DE MÓDULOS IMPLEMENTADOS; FORMULÁRIOS EM VALIDAÇÃO; ADICIONAIS/FRANQUIAS PENDENTES |
 | 16 | Experiência visual | NÃO INICIADA |
 | 17 | Testes integrados | EM DESENVOLVIMENTO |
 | 18 | Git e publicação | EM DESENVOLVIMENTO |
 | 19 | Organização da execução | EM DESENVOLVIMENTO |
 | 20 | Relatórios | EM DESENVOLVIMENTO |
 
-Os módulos operacionais anteriores permanecem concluídos; os estados acima referem-se somente às expansões 2.0. Compilação não equivale a homologação. Integrações externas sem credenciais/evidências serão registradas como DEPENDÊNCIA EXTERNA.
+Os estados acima referem-se às expansões 2.0 e não certificam os módulos operacionais anteriores. A matriz da auditoria delimita funcionalidades, evidências e lacunas. Compilação não equivale a homologação. Integrações externas sem credenciais/evidências serão registradas como DEPENDÊNCIA EXTERNA.
 
 ## Fase 1
 
@@ -138,7 +138,7 @@ Validação local: 967 testes unitários API, 61 PostgreSQL nativo (concorrênci
 
 API `67e89fc` / Action `42215819859`, Web `4c36572` / Action `42215822659`, ambas aprovadas. Quatro jornadas reais aprovadas: venda mobile, crédito somente após pagamento e permissões; destinatário autenticado exibe/oculta código; resgate parcial na interface com saldo em dinheiro e atendimento legítimo; estorno restaura saldo sem saque, protege financiamento já usado e relatório não duplica caixa. Screenshots sem código visível: `/tmp/kalend2-gift-cards-{client-mobile,owner-mobile,owner-desktop}.png`. Evidência sanitizada anexa. Plano QA exclusivo restaurado; ledger/checksums das seis migrations 2.0 conferidos, PaymentEvidence preservados 5/3 APPLIED. Sem entrega externa ou cobrança remota alegada.
 
-## Fase 6 — estoque: IMPLEMENTADA LOCALMENTE
+## Fase 6 — estoque: PUBLICADO EM DEV, NÃO HOMOLOGADO INTEGRALMENTE
 
 Cadastro PosProduct existente ampliado com ativação explícita, saldo físico e mínimo em milésimos da unidade, custo padrão, preço, categoria, código de barras e localização. Produtos antigos permanecem sem controle automático até configuração. Models novos: PosInventoryCategory/Supplier/Lot/Operation/Movement e PosServiceMaterial. Migration `20261106180000_inventory` aditiva, limites/sinais no banco, FKs compostas e histórico de operações/movimentos imutável. Cartões-presente e pacotes não são produtos físicos.
 
@@ -147,3 +147,13 @@ Entradas com fornecedor/lote/custo/validade; consumo interno, ajuste positivo/ne
 Endpoints `/operations/inventory`, `/references`, `/products/:id`, `/services/:id/materials`, `/movements`, `/movements/:id/restore`. Owner/admin configuram e movimentam; recepção/contador consultam, sem escrita; profissional/cliente sem acesso genérico. Direito `inventory` para novas operações/baixas. Relatório inclui saldo válido, mínimo, custo físico incluindo vencidos, lotes próximos do vencimento, histórico, custo efetivamente consumido por serviço, produtos vendidos e parados em 30 dias. Totais SQL sobre todos os dados; listagens limitadas e identificadas (500 produtos/lotes, 200 movimentos, 1.000 vínculos; rankings 100/20). Grandes volumes/paginação adicional ainda não homologados. Alertas nesta etapa são visuais no painel, sem disparo externo de estoque.
 
 968 testes unitários API, 67 PostgreSQL nativo e 412 Web aprovados; builds/lint aprovados. Backup DEV `booking-release-backup-hZDkaw` restaurado: 79 tabelas, 34 migrations, 5 PaymentEvidence. Preflight/deploy/jornadas/screenshot DEV serão anexados. Recuperação preserva lotes e movimentos; corrigir aditivamente, sem reset/recalcular o passado, e bloquear novas operações caso necessário.
+
+### Reconciliação pós-auditoria — estoque
+
+A auditoria confirmou a publicação do estoque (API `e261ebd`, Web `18634eb`), mas a jornada Playwright parou no seletor de serviço; testes unitários/PG não substituem essa jornada. Consultar K-08 e E09 nos documentos de auditoria. A correção local de acessibilidade do seletor e o novo ambiente QA ainda não promovem o estoque a homologado. Nenhum novo deploy foi executado nesta implementação.
+
+## Fase 10 — widget, implementação pós-auditoria local em 07/11/2026
+
+Configuração real por empresa, direito `booking_widget` no plano, botão incorporável com texto/cor/posição, link e QR Code da agenda pública existente. Migration `20261107100000_booking_widget` aditiva; endpoints autenticados e públicos separados, validação tenant/role/plano, script sem HTML interpretado ou captura de dados do hospedeiro. QR local SVG; UI em `/conta/configuracoes/widget`. Botão abre o agendamento em nova aba, sem duplicar reservas ou depender de cookies em iframe.
+
+3 casos PostgreSQL e 3 jornadas browser reais locais aprovados (QA DKOFZP); módulos de permissões/auditoria e regressões 998 unitários API/257 E2E/157 PG/419 Web no progresso pós-auditoria. Nada publicado nesta retomada, nenhum plano comercial alterado. Não promover fase a HOMOLOGADA EM DEV nem fase 2.0 inteira a concluída. Detalhes, logs e limites em IMPLEMENTACAO_POS_AUDITORIA_PROGRESSO.md.
