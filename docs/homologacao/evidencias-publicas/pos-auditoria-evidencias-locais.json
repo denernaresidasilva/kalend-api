@@ -5,7 +5,7 @@
   "date": "2026-11-08",
   "apiUnit": {
     "passed": 1012,
-    "log": "/tmp/kalend-units-api-unit1.log"
+    "log": "/tmp/kalend-unit-access-api-unit1.log"
   },
   "webUnit": {
     "passed": 431,
@@ -16,9 +16,9 @@
     "log": "/tmp/kalend-resumed-team-e2e.log"
   },
   "nativeFull": {
-    "passed": 206,
-    "log": "/tmp/kalend-units-foundation-native-full1.log",
-    "scope": "15 files; additional units remain blocked drafts"
+    "passed": 212,
+    "log": "/tmp/kalend-unit-access-native-full1.log",
+    "scope": "15 files; session/access identity; additional operational units remain blocked"
   },
   "nativeDirected": {
     "intelligence": {
@@ -56,6 +56,10 @@
     "unitFoundation": {
       "passed": 6,
       "log": "/tmp/kalend-units-foundation-native1.log"
+    },
+    "unitIdentity": {
+      "passed": 12,
+      "log": "/tmp/kalend-unit-access-native3.log"
     }
   },
   "smokes": {

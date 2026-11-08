@@ -1,3 +1,6 @@
+import { UnitSessionService } from '../src/units/unit-session.service.js';
+import { AuthService } from '../src/auth/auth.service.js';
+import { credentialHash } from '../src/auth/auth.tokens.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
@@ -5,18 +8,16 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { nativeTarget } from './support/native-postgres.js';
 import { UnitsService } from '../src/units/units.service.js';
-import { OperationsService } from '../src/operations/operations.service.js';
 import { EntitlementsService } from '../src/billing/entitlements.service.js';
 const { connectionString, directory } = nativeTarget(),
   pool = new Pool({ connectionString }),
   db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) }),
   rights = new EntitlementsService(db as never),
-  units = new UnitsService(db as never, rights),
-  ops = new OperationsService(db as never, rights);
+  units = new UnitsService(db as never, rights);
 const migration = '20261108130000_unit_foundation';
 let a: Awaited<ReturnType<typeof fixture>>,
   b: Awaited<ReturnType<typeof fixture>>,
-  legacy: Awaited<ReturnType<typeof fixture>>,
+  legacy: { company: { id: string } },
   legacySaleId: string,
   legacyBefore: string;
 async function fixture() {
@@ -68,19 +69,82 @@ async function fixture() {
     },
   };
 }
+// Freeze only the pre-unit financial representation. New nullable unitId columns
+// are checked separately by scope tests; every existing ledger value is compared.
 async function financialSnapshot() {
-  return JSON.stringify(
-    await db.posSale.findUniqueOrThrow({
-      where: { id: legacySaleId },
-      include: {
-        lines: true,
-        payments: true,
-        refunds: true,
-        commissions: true,
-        audit: true,
-      },
-    }),
+  const result = await pool.query(
+    `SELECT jsonb_build_object(
+ 'sale',to_jsonb(s)-'unitId',
+ 'lines',(SELECT jsonb_agg(to_jsonb(l)-'unitId' ORDER BY l.id) FROM "PosSaleLine" l WHERE l."saleId"=s.id),
+ 'receipts',(SELECT jsonb_agg(to_jsonb(r)-'unitId' ORDER BY r.id) FROM "PosReceipt" r WHERE r."saleId"=s.id),
+ 'commissions',(SELECT jsonb_agg(to_jsonb(c)-'unitId' ORDER BY c.id) FROM "PosCommission" c WHERE c."saleId"=s.id),
+ 'audit',(SELECT jsonb_agg(to_jsonb(a)-'unitId' ORDER BY a.id) FROM "PosAudit" a WHERE a."saleId"=s.id),
+ 'cash',(SELECT jsonb_agg(to_jsonb(c)-'unitId' ORDER BY c.id) FROM "PosCashSession" c WHERE c."companyId"=s."companyId")
+ ) AS snapshot FROM "PosSale" s WHERE s.id=$1`,
+    [legacySaleId],
   );
+  return JSON.stringify(result.rows[0].snapshot);
+}
+async function seedOldSchema() {
+  const companyId = randomUUID(),
+    userId = randomUUID(),
+    productId = randomUUID(),
+    cashId = randomUUID();
+  legacySaleId = randomUUID();
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(
+      'INSERT INTO "Company"(id,name,slug,status,"updatedAt") VALUES($1,$2,$3,\'ACTIVE\',CURRENT_TIMESTAMP)',
+      [companyId, 'Empresa fictícia legada QA', randomUUID()],
+    );
+    await c.query(
+      'INSERT INTO "User"(id,email,"passwordHash",name,"updatedAt") VALUES($1,$2,$3,$4,CURRENT_TIMESTAMP)',
+      [
+        userId,
+        randomUUID() + '@qa.invalid',
+        'not-a-login',
+        'Pessoa fictícia legada QA',
+      ],
+    );
+    await c.query(
+      'INSERT INTO "Membership"(id,"userId","companyId",role,"updatedAt") VALUES($1,$2,$3,\'OWNER\',CURRENT_TIMESTAMP)',
+      [randomUUID(), userId, companyId],
+    );
+    await c.query(
+      'INSERT INTO "PosProduct"(id,"companyId",name,"priceCents") VALUES($1,$2,$3,100)',
+      [productId, companyId, 'Produto fictício legado QA'],
+    );
+    await c.query(
+      'INSERT INTO "PosCashSession"(id,"companyId","openingCents","openedById") VALUES($1,$2,0,$3)',
+      [cashId, companyId, userId],
+    );
+    await c.query(
+      'INSERT INTO "PosSale"(id,"companyId","idempotencyKey","requestHash",status,"subtotalCents","totalCents","openedById","finalizedById","finalizedAt","updatedAt") VALUES($1,$2,$3,$4,\'PAID\',100,100,$5,$5,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)',
+      [legacySaleId, companyId, randomUUID(), '0'.repeat(64), userId],
+    );
+    await c.query(
+      'INSERT INTO "PosSaleLine"(id,"companyId","saleId","productId",name,"unitPriceCents",quantity) VALUES($1,$2,$3,$4,$5,100,1)',
+      [
+        randomUUID(),
+        companyId,
+        legacySaleId,
+        productId,
+        'Produto fictício legado QA',
+      ],
+    );
+    await c.query(
+      'INSERT INTO "PosReceipt"(id,"companyId","saleId","cashSessionId","idempotencyKey","amountCents",method,"recordedById") VALUES($1,$2,$3,$4,$5,100,\'CASH\',$6)',
+      [randomUUID(), companyId, legacySaleId, cashId, randomUUID(), userId],
+    );
+    await c.query('COMMIT');
+  } catch (e) {
+    await c.query('ROLLBACK');
+    throw e;
+  } finally {
+    c.release();
+  }
+  legacy = { company: { id: companyId } };
 }
 beforeAll(async () => {
   if (
@@ -89,31 +153,19 @@ beforeAll(async () => {
   )
     throw Error('WRONG_CLUSTER');
   await pool.query('DROP SCHEMA public CASCADE;CREATE SCHEMA public');
-  for (const name of (await readdir('prisma/migrations')).sort())
-    if (name !== 'migration_lock.toml' && name !== migration)
-      await pool.query(
-        await readFile('prisma/migrations/' + name + '/migration.sql', 'utf8'),
-      );
-  legacy = await fixture();
-  const product = await ops.createProduct(legacy.actor, {
-      name: 'Produto fictício histórico',
-      priceCents: 100,
-    }),
-    sale = await ops.openSale(legacy.actor, { idempotencyKey: randomUUID() });
-  legacySaleId = sale.id;
-  await ops.addLine(legacy.actor, sale.id, { productId: product.id });
-  await ops.cashOpen(legacy.actor, { openingCents: 0 });
-  await ops.receive(legacy.actor, sale.id, {
-    idempotencyKey: randomUUID(),
-    amountCents: 100,
-    method: 'CASH',
-    confirmed: true,
-  });
-  await ops.finalize(legacy.actor, sale.id);
+  const names = (await readdir('prisma/migrations'))
+    .filter((n) => n !== 'migration_lock.toml')
+    .sort();
+  for (const name of names.filter((n) => n < migration))
+    await pool.query(
+      await readFile('prisma/migrations/' + name + '/migration.sql', 'utf8'),
+    );
+  await seedOldSchema();
   legacyBefore = await financialSnapshot();
-  await pool.query(
-    await readFile('prisma/migrations/' + migration + '/migration.sql', 'utf8'),
-  );
+  for (const name of names.filter((n) => n >= migration))
+    await pool.query(
+      await readFile('prisma/migrations/' + name + '/migration.sql', 'utf8'),
+    );
 }, 120000);
 beforeEach(async () => {
   a = await fixture();
@@ -123,7 +175,7 @@ afterAll(async () => {
   await db.$disconnect();
   await pool.end();
 });
-test('migration creates canonical main units without changing an existing actually recorded financial history', async () => {
+test('migration creates canonical main units without changing seeded legacy financial rows', async () => {
   expect(await financialSnapshot()).toBe(legacyBefore);
   for (const f of [legacy, a, b]) {
     const rows = await db.businessUnit.findMany({
@@ -297,4 +349,239 @@ test('metadata pagination traverses more than fifty scoped units without droppin
     cursor = page.nextCursor ?? undefined;
   } while (cursor);
   expect(seen.size).toBe(56);
+});
+
+const unitSession = new UnitSessionService(db as never);
+async function identity(actor: { userId: string; companyId: string }) {
+  const user = await db.user.findUniqueOrThrow({ where: { id: actor.userId } }),
+    future = new Date(Date.now() + 86400000),
+    session = await db.authSession.create({
+      data: {
+        userId: user.id,
+        selectedCompanyId: actor.companyId,
+        credentialHash: credentialHash(user.passwordHash),
+        expiresAt: future,
+        refreshExpiresAt: future,
+      },
+    });
+  return {
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      isActive: user.isActive,
+      isSuperAdmin: user.isSuperAdmin,
+    },
+    session: {
+      id: session.id,
+      selectedCompanyId: session.selectedCompanyId,
+      selectedUnitId: session.selectedUnitId,
+      expiresAt: session.expiresAt,
+      refreshExpiresAt: session.refreshExpiresAt,
+    },
+  };
+}
+test('unit session resolves legacy main canonically and never selects an inactive draft', async () => {
+  const auth = await identity(a.actor),
+    context = await unitSession.context(auth),
+    main = context.availableUnits[0];
+  expect(context.selectedUnit?.id).toBe(main.id);
+  expect(main.isDefault).toBe(true);
+  await unitSession.select(auth, { companyId: a.company.id, unitId: main.id });
+  await unitSession.select(auth, { companyId: a.company.id, unitId: main.id });
+  expect(
+    (await db.authSession.findUniqueOrThrow({ where: { id: auth.session.id } }))
+      .selectedUnitId,
+  ).toBeNull();
+  expect(
+    await db.securityEvent.count({
+      where: { userId: a.actor.userId, event: 'UNIT_SELECTED' },
+    }),
+  ).toBe(0);
+  const draft = await units.createDraft(a.actor, {
+    id: randomUUID(),
+    name: 'Draft oculto',
+    slug: 'draft-oculto',
+  });
+  await expect(
+    unitSession.select(auth, { companyId: a.company.id, unitId: draft.id }),
+  ).rejects.toThrow();
+  expect((await unitSession.context(auth)).availableUnits).toHaveLength(1);
+});
+test('unit selection validates current session, expected company, actor and composite foreign keys', async () => {
+  const auth = await identity(a.actor),
+    otherMain = await db.businessUnit.findFirstOrThrow({
+      where: { companyId: b.company.id, isDefault: true },
+    });
+  await expect(
+    unitSession.select(auth, { companyId: a.company.id, unitId: otherMain.id }),
+  ).rejects.toThrow();
+  await expect(
+    unitSession.select(auth, { companyId: b.company.id, unitId: otherMain.id }),
+  ).rejects.toThrow();
+  await expect(
+    unitSession.context({
+      ...auth,
+      user: { ...auth.user, id: b.actor.userId },
+    }),
+  ).rejects.toThrow();
+  await expect(
+    unitSession.context({
+      ...auth,
+      session: { ...auth.session, selectedCompanyId: b.company.id },
+    }),
+  ).rejects.toThrow();
+  await expect(
+    db.authSession.update({
+      where: { id: auth.session.id },
+      data: { selectedUnitId: otherMain.id },
+    }),
+  ).rejects.toThrow();
+});
+test('selected-unit rights are re-read, cross-tenant grants fail and owner cannot lose unit access', async () => {
+  const user = await db.user.create({
+      data: {
+        name: 'Equipe fictícia unidade',
+        email: randomUUID() + '@qa.invalid',
+        passwordHash: 'not-a-login',
+      },
+    }),
+    member = await db.membership.create({
+      data: {
+        userId: user.id,
+        companyId: a.company.id,
+        role: 'RECEPTIONIST',
+        unitAccessMode: 'SELECTED',
+      },
+    }),
+    auth = await identity({ userId: user.id, companyId: a.company.id }),
+    main = await db.businessUnit.findFirstOrThrow({
+      where: { companyId: a.company.id, isDefault: true },
+    }),
+    otherMain = await db.businessUnit.findFirstOrThrow({
+      where: { companyId: b.company.id, isDefault: true },
+    });
+  expect((await unitSession.context(auth)).availableUnits).toHaveLength(0);
+  await expect(
+    unitSession.select(auth, { companyId: a.company.id, unitId: main.id }),
+  ).rejects.toThrow();
+  await expect(
+    db.membershipUnitAccess.create({
+      data: {
+        membershipId: member.id,
+        companyId: a.company.id,
+        unitId: otherMain.id,
+      },
+    }),
+  ).rejects.toThrow();
+  await db.membershipUnitAccess.create({
+    data: { membershipId: member.id, companyId: a.company.id, unitId: main.id },
+  });
+  expect((await unitSession.context(auth)).selectedUnit?.id).toBe(main.id);
+  await unitSession.select(auth, { companyId: a.company.id, unitId: main.id });
+  await db.membershipUnitAccess.deleteMany({
+    where: { membershipId: member.id },
+  });
+  expect((await unitSession.context(auth)).selectedUnit).toBeNull();
+  await expect(
+    unitSession.select(auth, { companyId: a.company.id, unitId: main.id }),
+  ).rejects.toThrow();
+  await expect(
+    db.membership.update({
+      where: { id: a.actor.membershipId },
+      data: { unitAccessMode: 'SELECTED' },
+    }),
+  ).rejects.toThrow();
+});
+test('real company switching clears unit while leaving another session of that user untouched', async () => {
+  await db.membership.create({
+    data: {
+      userId: a.actor.userId,
+      companyId: b.company.id,
+      role: 'ACCOUNTANT',
+    },
+  });
+  const auth = await identity(a.actor),
+    other = await identity({ userId: a.actor.userId, companyId: b.company.id }),
+    mainA = await db.businessUnit.findFirstOrThrow({
+      where: { companyId: a.company.id, isDefault: true },
+    }),
+    mainB = await db.businessUnit.findFirstOrThrow({
+      where: { companyId: b.company.id, isDefault: true },
+    });
+  await db.authSession.update({
+    where: { id: auth.session.id },
+    data: { selectedUnitId: mainA.id },
+  });
+  await db.authSession.update({
+    where: { id: other.session.id },
+    data: { selectedUnitId: mainB.id },
+  });
+  const before = await db.authSession.findUniqueOrThrow({
+      where: { id: other.session.id },
+    }),
+    authService = new AuthService(db as never, {} as never, {} as never);
+  const result = await authService.selectTenant(auth, {
+    companyId: b.company.id,
+  });
+  expect(result.selectedCompanyId).toBe(b.company.id);
+  expect(
+    (await db.authSession.findUniqueOrThrow({ where: { id: auth.session.id } }))
+      .selectedUnitId,
+  ).toBeNull();
+  expect(
+    await db.authSession.findUniqueOrThrow({ where: { id: other.session.id } }),
+  ).toEqual(before);
+  expect(
+    (
+      await unitSession.context({
+        ...auth,
+        session: { ...auth.session, selectedCompanyId: b.company.id },
+      })
+    ).selectedUnit?.id,
+  ).toBe(mainB.id);
+});
+test('revoked or credential-stale sessions cannot inspect or select unit context', async () => {
+  const auth = await identity(a.actor),
+    main = await db.businessUnit.findFirstOrThrow({
+      where: { companyId: a.company.id, isDefault: true },
+    });
+  await db.authSession.update({
+    where: { id: auth.session.id },
+    data: { revokedAt: new Date() },
+  });
+  await expect(unitSession.context(auth)).rejects.toThrow();
+  await expect(
+    unitSession.select(auth, { companyId: a.company.id, unitId: main.id }),
+  ).rejects.toThrow();
+  const stale = await identity(a.actor);
+  await db.user.update({
+    where: { id: a.actor.userId },
+    data: { passwordHash: 'different-not-a-login' },
+  });
+  await expect(unitSession.context(stale)).rejects.toThrow();
+});
+test('unit selection races company switch without crossing unit identity or restoring an old tenant', async () => {
+  await db.membership.create({
+    data: {
+      userId: a.actor.userId,
+      companyId: b.company.id,
+      role: 'ACCOUNTANT',
+    },
+  });
+  const auth = await identity(a.actor),
+    mainA = await db.businessUnit.findFirstOrThrow({
+      where: { companyId: a.company.id, isDefault: true },
+    }),
+    authService = new AuthService(db as never, {} as never, {} as never);
+  const result = await Promise.allSettled([
+    unitSession.select(auth, { companyId: a.company.id, unitId: mainA.id }),
+    authService.selectTenant(auth, { companyId: b.company.id }),
+  ]);
+  expect(result[1].status).toBe('fulfilled');
+  const session = await db.authSession.findUniqueOrThrow({
+    where: { id: auth.session.id },
+  });
+  expect(session.selectedCompanyId).toBe(b.company.id);
+  expect(session.selectedUnitId).toBeNull();
 });

@@ -10,6 +10,7 @@ export type AuthIdentity = {
   session: {
     id: string;
     selectedCompanyId: string | null;
+    selectedUnitId?: string | null;
     expiresAt: Date;
     refreshExpiresAt: Date;
   };

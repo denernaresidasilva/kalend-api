@@ -167,6 +167,8 @@ model Company {
 }
 
 model Membership {
+ unitAccessMode String @default("ALL")
+ unitAccess MembershipUnitAccess[]
  issuedTeamInvitations TeamInvitation[] @relation("TeamInvitationIssuer")
  acceptedTeamInvitations TeamInvitation[] @relation("TeamInvitationAcceptance")
   restrictedCapabilities String[] @default([])
@@ -591,6 +593,8 @@ model GatewayConfiguration {
 }
 
 model AuthSession {
+ selectedUnitId String? @db.Uuid
+ selectedUnit BusinessUnit? @relation("AuthSessionUnit",fields:[selectedUnitId,selectedCompanyId],references:[id,companyId],onDelete:SetNull,onUpdate:NoAction)
   credentialHash    String             @db.Char(64)
   id                String             @id @default(uuid()) @db.Uuid
   userId            String             @db.Uuid
@@ -2183,6 +2187,8 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ authorizedMemberships MembershipUnitAccess[]
+ selectedBySessions AuthSession[] @relation("AuthSessionUnit")
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  name String
@@ -2197,4 +2203,16 @@ model BusinessUnit {
  @@unique([id,companyId])
  @@unique([companyId,slug])
  @@index([companyId,archivedAt,id])
+}
+
+
+model MembershipUnitAccess {
+ membershipId String @db.Uuid
+ companyId String @db.Uuid
+ unitId String @db.Uuid
+ membership Membership @relation(fields:[membershipId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ createdAt DateTime @default(now())
+ @@id([membershipId,unitId])
+ @@index([companyId,unitId])
 }

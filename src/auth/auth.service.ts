@@ -429,6 +429,7 @@ export class AuthService {
       session: {
         id: session.id,
         selectedCompanyId: session.selectedCompanyId,
+        selectedUnitId: session.selectedUnitId ?? null,
         expiresAt: session.expiresAt,
         refreshExpiresAt: session.refreshExpiresAt,
       },
@@ -557,12 +558,12 @@ export class AuthService {
         expiresAt: { gt: new Date() },
         refreshExpiresAt: { gt: new Date() },
       },
-      data: { selectedCompanyId: companyId },
+      data: { selectedCompanyId: companyId, selectedUnitId: null },
     });
     if (!result.count) throw new UnauthorizedException('Sessão inválida.');
     return this.me({
       ...identity,
-      session: { ...identity.session, selectedCompanyId: companyId },
+      session: { ...identity.session, selectedCompanyId: companyId, selectedUnitId: null },
     });
   }
 }

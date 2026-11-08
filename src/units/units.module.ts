@@ -1,7 +1,10 @@
+import { AuthGuard } from '../auth/auth.guard.js';
+import { UnitSessionService } from './unit-session.service.js';
 import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Inject,
   Module,
   Param,
@@ -43,9 +46,24 @@ export class UnitsController {
     return this.service.archiveDraft(operator(req), id, body);
   }
 }
+@Controller('auth/unit')
+@UseGuards(AuthGuard)
+export class UnitSessionController {
+  constructor(
+    @Inject(UnitSessionService) private readonly service: UnitSessionService,
+  ) {}
+  @Get() context(@Req() req: AuthRequest, @Query() q: Record<string, string>) {
+    return this.service.context(req.auth, q);
+  }
+  @Post()
+  @HttpCode(200)
+  select(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.service.select(req.auth, body);
+  }
+}
 @Module({
   imports: [BillingModule],
-  controllers: [UnitsController],
-  providers: [UnitsService],
+  controllers: [UnitsController, UnitSessionController],
+  providers: [UnitsService, UnitSessionService],
 })
 export class UnitsModule {}
