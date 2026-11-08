@@ -61,3 +61,11 @@ O runner recusa raízes sem marcador e origens que não sejam localhost. Autenti
 `qa:smoke` também executa `team.mjs` e `widget.mjs` no mesmo cluster novo, com navegação autenticada real. A feature `booking_widget` é incluída somente no plano fictício criado para QA. A rotina de equipe altera e restaura restrições da recepção, prova acesso entre empresas negado e mostra o histórico como Super Admin. A rotina do widget salva pelo formulário, verifica QR carregado, incorpora o script em um documento separado, abre o catálogo real em nova aba, testa texto com HTML literal, isolamento e desativação. Estados e traces continuam privados; resumos em `team-smoke.json`/`widget-smoke.json`. Os sete cenários base permanecem separados desses quatro e três cenários novos. Nenhuma dessas rotinas é homologação oficial, prova de entrega externa ou aprovação comercial.
 
 A incorporação deve ser compatibilizada com a política de conteúdo do site hospedeiro. O runner prova a incorporação em um site QA separado, sem afirmar suporte irrestrito a qualquer CSP/host ou leitura óptica em todos os dispositivos. O widget usa a agenda pública existente; não executa reservas em um iframe autenticado.
+
+### Ensaio dirigido de planos
+
+`KALEND_QA_SCENARIO=plan-modules npm run qa:smoke` mantém o cluster efêmero,
+TLS, builds e jornadas base de autenticação/recuperação, executando somente o
+helper adicional de planos. O JSON registra explicitamente o recorte. Não é
+substituto do ensaio integrado completo: na validação final usar o cenário padrão
+`full` sem a variável de recorte. Nenhum destes ensaios equivale à QA oficial.

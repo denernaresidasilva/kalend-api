@@ -36,7 +36,10 @@ export async function maintain(db: PrismaService) {
         },
       });
     }
+    const expiredIntakePayloads =
+      await tx.$executeRaw`DELETE FROM "IntakeResponsePayload" p WHERE p."responseId" IN (SELECT q."responseId" FROM "IntakeResponsePayload" q JOIN "IntakeResponse" r ON r.id=q."responseId" AND r."companyId"=q."companyId" WHERE r."expiresAt"<=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') ORDER BY r."expiresAt" LIMIT 1000 FOR UPDATE OF q SKIP LOCKED)`;
     return {
+      expiredIntakePayloads,
       rateLimits,
       expiredLinks,
       oldRecovery,

@@ -647,10 +647,11 @@ export class CompaniesService {
   }
 
   private async assertNoFinancialHistory(
-    db: Pick<Prisma.TransactionClient, 'payment' | 'webhookEvent' | 'subscriptionEntitlement' | 'subscription' | 'posSale' | 'posCashSession' | 'posProduct' | 'posCoupon' | 'posLoyaltyCard' | 'waitlistEntry' | 'bookingConfirmation' | 'bookingDepositPolicy' | 'aiToolAudit' | 'posPackageDefinition' | 'bookingAttribution' | 'businessExpense' | 'verifiedReview' | 'sharedResource'>,
+    db: Pick<Prisma.TransactionClient, 'payment' | 'webhookEvent' | 'subscriptionEntitlement' | 'subscription' | 'posSale' | 'posCashSession' | 'posProduct' | 'posCoupon' | 'posLoyaltyCard' | 'waitlistEntry' | 'bookingConfirmation' | 'bookingDepositPolicy' | 'aiToolAudit' | 'posPackageDefinition' | 'bookingAttribution' | 'businessExpense' | 'verifiedReview' | 'sharedResource' | 'intakeForm'>,
     companyId: string,
   ) {
     const counts = await Promise.all([
+      db.intakeForm.count({where:{companyId}}),
       db.sharedResource.count({where:{companyId}}),
       db.verifiedReview.count({where:{companyId}}),
       db.businessExpense.count({where:{companyId}}),

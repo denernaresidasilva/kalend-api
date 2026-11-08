@@ -11,6 +11,7 @@ export default defineConfig({
       'test/intelligence.native.ts',
       'test/reviews.native.ts',
       'test/resources.native.ts',
+      'test/intake.native.ts',
       'test/password-security.native.ts',
       'test/operations.native.ts',
       'test/entitlement-native.native.ts',

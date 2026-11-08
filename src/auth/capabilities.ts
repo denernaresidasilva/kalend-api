@@ -1,5 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
 export const CAPABILITIES = {
+  sensitive_data: 'Consultar dados sensíveis autorizados',
   expenses: 'Registrar e reverter despesas',
   pos: 'Operar PDV e comandas',
   cash_manage: 'Abrir e fechar caixa',
@@ -13,6 +14,7 @@ export function requiredCapabilities(
   path: string = '',
 ): Capability[] {
   const p = path.toLowerCase().replace(/\/+$/, '');
+  if(/^\/intake(?:\/|$)/.test(p))return ['sensitive_data'];
   if(/^\/business-intelligence(?:\/|$)/.test(p))return method==='GET'?['reports']:['reports','expenses'];
   if(/^\/campaigns(?:\/|$)/.test(p))return ['reports'];
   if (/^\/operations\/packages\/uses\/[^/]+\/restore$/.test(p)) return ['pos','refunds'];

@@ -20,7 +20,7 @@ function setup(existing = false) {
     yearlyPriceCents: 10000,
   };
   const db = {
-    sharedResource: {count:vi.fn().mockResolvedValue(0)}, verifiedReview: {count: vi.fn().mockResolvedValue(0)}, businessExpense:{count:vi.fn().mockResolvedValue(0)},
+    intakeForm:{count:vi.fn().mockResolvedValue(0)}, sharedResource: {count:vi.fn().mockResolvedValue(0)}, verifiedReview: {count: vi.fn().mockResolvedValue(0)}, businessExpense:{count:vi.fn().mockResolvedValue(0)},
     bookingAttribution:{count:vi.fn().mockResolvedValue(0)},
     administrativeAudit:{create:vi.fn().mockResolvedValue({})},
     subscriptionEntitlement: { create: vi.fn(), count: vi.fn().mockResolvedValue(0) },

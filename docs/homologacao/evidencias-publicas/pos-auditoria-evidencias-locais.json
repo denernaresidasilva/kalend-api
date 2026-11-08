@@ -2,23 +2,23 @@
   "environment": "EXCLUSIVE_LOCAL_QA",
   "officialHomologation": false,
   "publication": false,
-  "date": "2026-11-07",
+  "date": "2026-11-08",
   "apiUnit": {
-    "passed": 1007,
-    "log": "/tmp/kalend-resources-unit2.log"
+    "passed": 1012,
+    "log": "/tmp/kalend-intake-unit-full3.log"
   },
   "webUnit": {
-    "passed": 422,
-    "log": "/tmp/kalend-occupancy-web-unit1.log"
+    "passed": 424,
+    "log": "/tmp/kalend-intake-web-unit1.log"
   },
   "apiE2E": {
     "passed": 257,
     "log": "/tmp/kalend-plan-modules-e2e1.log"
   },
   "nativeFull": {
-    "passed": 182,
-    "log": "/tmp/kalend-occupancy-native-full1.log",
-    "scope": "before sixth personal review privacy test"
+    "passed": 188,
+    "log": "/tmp/kalend-intake-native-full1.log",
+    "scope": "before sixth intake corruption test"
   },
   "nativeDirected": {
     "intelligence": {
@@ -40,6 +40,10 @@
     "globalConfigurationAudit": {
       "passed": 11,
       "log": "/tmp/kalend-gateway-audit-native1.log"
+    },
+    "intake": {
+      "passed": 6,
+      "log": "/tmp/kalend-intake-native3.log"
     }
   },
   "smokes": {
@@ -128,6 +132,10 @@
         {
           "case": "CONSENT_REVOCATION_TENANT_SCOPE_AND_EIGHT_WIDTHS",
           "status": "PASS"
+        },
+        {
+          "case": "PERSONAL_PUBLICATION_WITHDRAWAL_REQUIRES_AUTHENTICATED_OWNER",
+          "status": "PASS"
         }
       ],
       "failures": []
@@ -148,13 +156,46 @@
         }
       ],
       "failures": []
+    },
+    "intake": {
+      "results": [
+        {
+          "case": "REAL_VERSIONED_FORM_ASSIGNMENT_FALSE_BOOLEAN_AND_CONSENTED_PROFESSIONAL_VIEW",
+          "status": "PASS"
+        },
+        {
+          "case": "ORIGINAL_VERSION_PRIVATE_DOCUMENT_AND_IMMEDIATE_PROFESSIONAL_CONSENT_WITHDRAWAL",
+          "status": "PASS"
+        },
+        {
+          "case": "TENANT_ROLES_PERSONAL_EXPORT_SCOPE_AND_EIGHT_WIDTHS",
+          "status": "PASS"
+        },
+        {
+          "case": "REAL_SERVICE_WORKER_CONTROLS_PAGE_WITHOUT_CACHING_PRIVATE_CONTENT",
+          "status": "PASS"
+        }
+      ],
+      "failures": []
+    },
+    "planModules": {
+      "results": [
+        {
+          "case": "SUPER_ADMIN_FORM_PERSISTS_REAL_MODULE_ENTITLEMENT_CODES",
+          "status": "PASS"
+        },
+        {
+          "case": "REAL_EDIT_DENIES_OWNER_AND_PRESERVES_ADMINISTRATIVE_AUDIT",
+          "status": "PASS"
+        }
+      ],
+      "failures": []
     }
   },
   "planModulesBrowser": {
-    "status": "IN_VALIDATION",
-    "createdPlanAndRights": "verified by real form and authenticated GET",
-    "editFlow": "PATCH not observed yet; diagnosis in progress",
-    "latestCompletedAttempt": "/tmp/kalend-qa-integrated-cYd9Pu",
-    "officialHomologation": false
+    "status": "PASS",
+    "passed": 2,
+    "scope": "exclusive local full technical scenario; not official QA",
+    "artifact": "/tmp/kalend-qa-integrated-auhzNi/plan-modules-smoke.json"
   }
 }

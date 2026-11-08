@@ -21,7 +21,7 @@ export async function runCampaignSmoke(root) {
   const browser = await chromium.launch({
       headless: true,
       executablePath: '/usr/bin/google-chrome',
-      args: ['--no-sandbox'],
+      args: ['--no-sandbox','--ignore-certificate-errors'],
     }),
     contexts = [],
     results = [],

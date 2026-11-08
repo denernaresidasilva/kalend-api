@@ -111,6 +111,7 @@ model User {
 }
 
 model Company {
+ intakeForms IntakeForm[]
  sharedResources SharedResource[]
  reviewSettings ReviewSettings?
  verifiedReviews VerifiedReview[]
@@ -267,6 +268,7 @@ model ServiceProfessional {
 }
 
 model CustomerProfile {
+ intakeAssignments IntakeAssignment[]
  verifiedReviews VerifiedReview[]
  giftCards PosGiftCard[]
  clientSubscriptions PosClientSubscription[]
@@ -312,6 +314,7 @@ model CustomerActivation {
 }
 
 model BookingRequest {
+ intakeAssignments IntakeAssignment[]
  attribution BookingAttribution?
  scheduleChanges BookingScheduleChange[]
  confirmation BookingConfirmation?
@@ -2066,4 +2069,82 @@ model ResourceUse {
  endedAt DateTime?
  @@id([lineId,resourceId,companyId])
  @@index([companyId,resourceId,startsAt])
+}
+
+model IntakeForm {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ name String
+ active Boolean @default(false)
+ // The deferred current-revision FK is enforced by SQL migration, avoiding a Prisma insertion cycle.
+ currentVersion Int @default(1)
+ createdAt DateTime @default(now())
+ revisions IntakeRevision[]
+ @@unique([id,companyId])
+ @@index([companyId,createdAt])
+}
+model IntakeRevision {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ formId String @db.Uuid
+ form IntakeForm @relation(fields:[formId,companyId],references:[id,companyId],onDelete:Restrict)
+ version Int
+ definition Json
+ definitionDigest String
+ actorId String @db.Uuid
+ createdAt DateTime @default(now())
+ assignments IntakeAssignment[]
+ @@unique([id,companyId])
+ @@unique([formId,companyId,version])
+}
+model IntakeAssignment {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ requestId String @db.Uuid
+ request BookingRequest @relation(fields:[requestId,companyId],references:[id,companyId],onDelete:Restrict)
+ customerId String @db.Uuid
+ customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict)
+ revisionId String @db.Uuid
+ revision IntakeRevision @relation(fields:[revisionId,companyId],references:[id,companyId],onDelete:Restrict)
+ actorId String @db.Uuid
+ createdAt DateTime @default(now())
+ response IntakeResponse?
+ @@unique([id,companyId])
+ @@unique([requestId,revisionId,companyId])
+ @@index([companyId,customerId,createdAt])
+}
+model IntakeResponse {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ assignmentId String @db.Uuid
+ assignment IntakeAssignment @relation(fields:[assignmentId,companyId],references:[id,companyId],onDelete:Restrict)
+ actorId String @db.Uuid
+ contentDigest String
+ consentMethod String
+ shareWithProfessional Boolean @default(false)
+ acceptedAt DateTime
+ expiresAt DateTime
+ payload IntakeResponsePayload?
+ access IntakeResponseAccess?
+ @@unique([id,companyId])
+ @@unique([assignmentId,companyId])
+ @@index([expiresAt])
+}
+model IntakeResponsePayload {
+ responseId String @id @db.Uuid
+ companyId String @db.Uuid
+ response IntakeResponse @relation(fields:[responseId,companyId],references:[id,companyId],onDelete:Restrict)
+ ciphertext String
+ @@unique([responseId,companyId])
+}
+
+model IntakeResponseAccess {
+ responseId String @id @db.Uuid
+ companyId String @db.Uuid
+ response IntakeResponse @relation(fields:[responseId,companyId],references:[id,companyId],onDelete:Restrict)
+ professionalConsent Boolean @default(false)
+ professionalMembershipIds String[] @default([]) @db.Uuid
+ updatedAt DateTime @updatedAt
+ @@unique([responseId,companyId])
 }

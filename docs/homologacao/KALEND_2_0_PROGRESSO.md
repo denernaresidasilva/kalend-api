@@ -14,7 +14,7 @@
 | 8 | Atribuição de campanhas | IMPLEMENTADA E TESTADA LOCALMENTE; NÃO PUBLICADA — pós-auditoria 07/11 |
 | 9 | Múltiplas unidades | NÃO INICIADA |
 | 10 | Widget de agendamento | IMPLEMENTADO E TESTADO LOCALMENTE; NÃO PUBLICADO — pós-auditoria 07/11 |
-| 11 | Anamnese e documentos | NÃO INICIADA |
+| 11 | Anamnese e documentos | FORMULÁRIOS/CONSENTIMENTO/DOCUMENTO JSON PRIVADO EM VALIDAÇÃO LOCAL — registro14; anexos/assinatura qualificada pendentes |
 | 12 | Avaliações | IMPLEMENTADAS E TESTADAS LOCALMENTE; NÃO PUBLICADAS — pós-auditoria registro10 |
 | 13 | Recursos compartilhados | AGENDA E OCUPAÇÃO PDV IMPLEMENTADAS/TESTADAS LOCALMENTE; NÃO PUBLICADAS — registro13 |
 | 14 | Evolução PWA | NÃO INICIADA |
@@ -157,3 +157,11 @@ A auditoria confirmou a publicação do estoque (API `e261ebd`, Web `18634eb`), 
 Configuração real por empresa, direito `booking_widget` no plano, botão incorporável com texto/cor/posição, link e QR Code da agenda pública existente. Migration `20261107100000_booking_widget` aditiva; endpoints autenticados e públicos separados, validação tenant/role/plano, script sem HTML interpretado ou captura de dados do hospedeiro. QR local SVG; UI em `/conta/configuracoes/widget`. Botão abre o agendamento em nova aba, sem duplicar reservas ou depender de cookies em iframe.
 
 3 casos PostgreSQL e 3 jornadas browser reais locais aprovados (QA DKOFZP); módulos de permissões/auditoria e regressões 998 unitários API/257 E2E/157 PG/419 Web no progresso pós-auditoria. Nada publicado nesta retomada, nenhum plano comercial alterado. Não promover fase a HOMOLOGADA EM DEV nem fase 2.0 inteira a concluída. Detalhes, logs e limites em IMPLEMENTACAO_POS_AUDITORIA_PROGRESSO.md.
+
+## Fase 11 — anamnese avançada: implementação local parcial em 08/11/2026
+
+Formulários versionados, atribuição a agendamento, respostas tipadas cifradas, consentimento explícito por profissional, retenção configurada, auditoria de acesso, documento JSON privado e retirada pessoal de consentimento implementados. Native dirigido6/6; navegador4 jornadas aprovadas no cenário full auhzNi; API1012 e Web424 aprovados. Não inclui anexos arbitrários nem assinatura certificada. Nenhuma publicação desta etapa; feature advanced_intake somente habilitada em fixtures QA. Ver progresso pós-auditoria para limites e recuperação aditiva.
+
+## Fase 15 — monetização: ampliação local parcial
+
+Seletor Super Admin usa códigos reais de módulos, incluindo anamnese. Criação/edição e auditoria de planos validadas em2 jornadas browser no cenário full auhzNi; demais adicionais/franquias permanecem pendentes. Nenhuma alteração em planos comerciais existentes nem deploy.

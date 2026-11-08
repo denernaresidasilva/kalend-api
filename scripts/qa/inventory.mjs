@@ -134,7 +134,7 @@ try {
   browser = await chromium.launch({
     headless: true,
     executablePath: '/usr/bin/google-chrome',
-    args: ['--no-sandbox'],
+    args: ['--no-sandbox','--ignore-certificate-errors'],
   });
   const owner = await login(p.accounts.find((a) => a.label === 'A_OWNER')),
     other = await login(

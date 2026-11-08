@@ -1,3 +1,4 @@
+import {IntakeModule} from './intake/intake.module.js';
 import {ResourcesModule} from './resources/resources.module.js';
 import {ReviewsModule} from './reviews/reviews.module.js';
 import {IntelligenceModule} from './intelligence/intelligence.module.js';
@@ -32,6 +33,7 @@ import { BookingsModule } from './bookings/bookings.module.js';
     IntelligenceModule,
     ReviewsModule,
     ResourcesModule,
+    IntakeModule,
     WidgetModule,
     TeamModule,
     PasswordSecurityModule,

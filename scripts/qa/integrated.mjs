@@ -64,6 +64,8 @@ for (const d of [logs, artifacts, smtp]) mkdirSync(d);
 const children = [],
   results = [];
 let proxy, apiProxy, db, browser;
+const technicalScenario=process.env.KALEND_QA_SCENARIO??'full';
+if(!['full','plan-modules','intake'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
 const inheritedPath = process.env.PATH;
 const freePort = async () => {
   const s = httpServer();
@@ -222,6 +224,7 @@ try {
     'business_intelligence',
     'verified_reviews',
     'shared_resources',
+    'advanced_intake',
     'ai_assistant',
   ];
   const plan = await db.plan.create({
@@ -774,6 +777,7 @@ try {
       });
       await context.close();
     }
+    if(technicalScenario==='full'){
     const {runTeamSmoke}=await import('./team.mjs');
     await runTeamSmoke(root);
     const {runWidgetSmoke}=await import('./widget.mjs');
@@ -786,8 +790,14 @@ try {
     await runReviewSmoke(root);
     const {runResourceSmoke}=await import('./resources.mjs');
     await runResourceSmoke(root);
+    const {runIntakeSmoke}=await import('./intake.mjs');
+    await runIntakeSmoke(root);
+    }
+    if(technicalScenario==='intake'){const {runIntakeSmoke}=await import('./intake.mjs');await runIntakeSmoke(root);}
+    if(technicalScenario!=='intake'){
     const {runPlanModulesSmoke}=await import('./plan-modules.mjs');
     await runPlanModulesSmoke(root);
+    }
     const recoveryContext = await browser.newContext({
         ignoreHTTPSErrors: true,
         viewport: { width: 390, height: 844 },
@@ -862,6 +872,8 @@ try {
       JSON.stringify(
         {
           environment: 'EXCLUSIVE_LOCAL_QA',
+          technicalScenario,
+          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules']:technicalScenario==='intake'?['intake']:['plan-modules'],
           results,
           officialHomologation: false,
         },
@@ -874,6 +886,7 @@ try {
     console.log(
       JSON.stringify({
         mode: 'INTEGRATED_TECHNICAL_SMOKE',
+      technicalScenario,
         passed: results.length,
         root,
         officialHomologation: false,
