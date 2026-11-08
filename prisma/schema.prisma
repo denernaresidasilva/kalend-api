@@ -195,6 +195,7 @@ model Membership {
 // Tenant-owned operational catalog. Every business record carries companyId;
 // composite foreign keys below prevent cross-company references at the DB layer.
 model Service {
+ unitLinks UnitService[]
  resourceLinks ServiceResourceLink[]
  materials PosServiceMaterial[]
  packageServices PosPackageService[]
@@ -224,6 +225,7 @@ model Service {
 }
 
 model ProfessionalProfile {
+ unitLinks UnitProfessional[]
  packageEligibility PosPackageProfessional[]
  depositPolicies BookingDepositPolicy[]
  waitlistEntries WaitlistEntry[]
@@ -2205,6 +2207,8 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ services UnitService[]
+ professionals UnitProfessional[]
  scopedWaitlistEntry WaitlistEntry[] @relation("UnitWaitlistEntry")
  scopedProfessionalAvailability ProfessionalAvailability[] @relation("UnitProfessionalAvailability")
  scopedSharedResource SharedResource[] @relation("UnitSharedResource")
@@ -2242,4 +2246,25 @@ model MembershipUnitAccess {
  createdAt DateTime @default(now())
  @@id([membershipId,unitId])
  @@index([companyId,unitId])
+}
+
+model UnitService {
+ companyId String @db.Uuid
+ unitId String @db.Uuid
+ serviceId String @db.Uuid
+ createdAt DateTime @default(now())
+ unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ service Service @relation(fields:[serviceId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ @@id([unitId,serviceId])
+ @@index([companyId,serviceId])
+}
+model UnitProfessional {
+ companyId String @db.Uuid
+ unitId String @db.Uuid
+ professionalId String @db.Uuid
+ createdAt DateTime @default(now())
+ unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ professional ProfessionalProfile @relation(fields:[professionalId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ @@id([unitId,professionalId])
+ @@index([companyId,professionalId])
 }

@@ -221,4 +221,222 @@ export class UnitsService {
       ),
     );
   }
+  async catalog(actor: Operator, unitId: string, input: unknown = {}) {
+    uuid(unitId);
+    const q = object(input, ['kind', 'cursor']);
+    if (q.kind !== 'SERVICE' && q.kind !== 'PROFESSIONAL')
+      throw new BadRequestException('Tipo de vínculo inválido.');
+    const cursor = q.cursor === undefined ? undefined : uuid(q.cursor);
+    return this.db.$transaction(
+      async (tx) => {
+        await this.owner(tx, actor);
+        await this.rights.current(actor.companyId, tx);
+        const unit = await tx.businessUnit.findFirst({
+          where: { id: unitId, companyId: actor.companyId, archivedAt: null },
+        });
+        if (!unit) throw new NotFoundException();
+        const where = {
+          companyId: actor.companyId,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        };
+        const rows =
+          q.kind === 'SERVICE'
+            ? (
+                await tx.service.findMany({
+                  where,
+                  orderBy: { id: 'asc' },
+                  take: 51,
+                  select: {
+                    id: true,
+                    name: true,
+                    active: true,
+                    unitLinks: { where: { unitId }, select: { unitId: true } },
+                  },
+                })
+              ).map((r) => ({
+                id: r.id,
+                name: r.name,
+                active: r.active,
+                assigned: r.unitLinks.length > 0,
+              }))
+            : (
+                await tx.professionalProfile.findMany({
+                  where,
+                  orderBy: { id: 'asc' },
+                  take: 51,
+                  select: {
+                    id: true,
+                    displayName: true,
+                    active: true,
+                    membership: { select: { isActive: true } },
+                    unitLinks: { where: { unitId }, select: { unitId: true } },
+                  },
+                })
+              ).map((r) => ({
+                id: r.id,
+                name: r.displayName,
+                active: r.active && r.membership.isActive,
+                assigned: r.unitLinks.length > 0,
+              }));
+        return {
+          unit: {
+            id: unit.id,
+            name: unit.name,
+            isDefault: unit.isDefault,
+            active: unit.active,
+          },
+          kind: q.kind,
+          records: rows.slice(0, 50),
+          nextCursor: rows.length > 50 ? rows[49].id : null,
+        };
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
+  async setCatalog(actor: Operator, unitId: string, input: unknown) {
+    uuid(unitId);
+    const b = object(input, [
+        'kind',
+        'recordId',
+        'enabled',
+        'expectedAssigned',
+      ]),
+      id = uuid(b.recordId);
+    if (
+      !['SERVICE', 'PROFESSIONAL'].includes(String(b.kind)) ||
+      typeof b.enabled !== 'boolean' ||
+      typeof b.expectedAssigned !== 'boolean'
+    )
+      throw new BadRequestException('Vínculo inválido.');
+    const enabled = b.enabled,
+      professional = b.kind === 'PROFESSIONAL';
+    return withBillingConflictRetry(() =>
+      this.db.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${actor.companyId + ':operations'},0))::text`;
+          await this.owner(tx, actor);
+          await this.rights.current(actor.companyId, tx);
+          const unit = await tx.businessUnit.findFirst({
+            where: { id: unitId, companyId: actor.companyId, archivedAt: null },
+          });
+          if (!unit) throw new NotFoundException();
+          const record = professional
+            ? await tx.professionalProfile.findFirst({
+                where: { id, companyId: actor.companyId },
+                select: { id: true },
+              })
+            : await tx.service.findFirst({
+                where: { id, companyId: actor.companyId },
+                select: { id: true },
+              });
+          if (!record) throw new NotFoundException();
+          const current = professional
+            ? await tx.unitProfessional.findUnique({
+                where: {
+                  unitId_professionalId: { unitId, professionalId: id },
+                },
+              })
+            : await tx.unitService.findUnique({
+                where: { unitId_serviceId: { unitId, serviceId: id } },
+              });
+          if (Boolean(current) === enabled)
+            return { recordId: id, assigned: enabled };
+          if (Boolean(current) !== b.expectedAssigned)
+            throw new ConflictException('O vínculo mudou. Atualize a lista.');
+          if (enabled) {
+            if (!unit.isDefault)
+              await this.rights.assertFeature(
+                actor.companyId,
+                'multi_units',
+                tx,
+              );
+            if (professional)
+              await tx.unitProfessional.create({
+                data: {
+                  companyId: actor.companyId,
+                  unitId,
+                  professionalId: id,
+                },
+              });
+            else
+              await tx.unitService.create({
+                data: { companyId: actor.companyId, unitId, serviceId: id },
+              });
+          } else {
+            const scope = {
+                companyId: actor.companyId,
+                ...(professional ? { professionalId: id } : { serviceId: id }),
+              },
+              operationUnit = unit.isDefault ? null : unit.id;
+            if (
+              (await tx.bookingRequestItem.count({
+                where: {
+                  ...scope,
+                  endsAt: { gt: new Date() },
+                  request: {
+                    unitId: operationUnit,
+                    OR: [
+                      { status: 'CONFIRMED' },
+                      {
+                        status: 'REQUESTED',
+                        holdExpiresAt: { gt: new Date() },
+                      },
+                    ],
+                  },
+                },
+              })) ||
+              (await tx.posSaleLine.count({
+                where: {
+                  ...scope,
+                  voidedAt: null,
+                  completedAt: null,
+                  sale: {
+                    unitId: operationUnit,
+                    status: {
+                      notIn: [
+                        'PAID',
+                        'PARTIALLY_REFUNDED',
+                        'REFUNDED',
+                        'CANCELLED',
+                      ],
+                    },
+                  },
+                },
+              }))
+            )
+              throw new ConflictException(
+                'Há agendamentos ou atendimentos em aberto neste vínculo.',
+              );
+            if (professional)
+              await tx.unitProfessional.delete({
+                where: {
+                  unitId_professionalId: { unitId, professionalId: id },
+                },
+              });
+            else
+              await tx.unitService.delete({
+                where: { unitId_serviceId: { unitId, serviceId: id } },
+              });
+          }
+          await tx.administrativeAudit.create({
+            data: {
+              actorId: actor.userId,
+              companyId: actor.companyId,
+              entityType: 'BUSINESS_UNIT',
+              entityId: unitId,
+              action: 'UNIT_CATALOG_CHANGED',
+              detail: {
+                kind: String(b.kind),
+                recordId: id,
+                before: !enabled,
+                after: enabled,
+              },
+            },
+          });
+          return { recordId: id, assigned: enabled };
+        },
+        { isolationLevel: 'Serializable' },
+      ),
+    );
+  }
 }

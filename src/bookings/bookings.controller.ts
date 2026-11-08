@@ -30,9 +30,9 @@ export class PublicBookingsController {
     return this.customers.activate(body);
   }
 
-  @Get(':slug/catalog') async catalog(@Param('slug') slug: string, @Req() req: AuthRequest) {
+  @Get(':slug/catalog') async catalog(@Param('slug') slug: string, @Req() req: AuthRequest,@Query('unit') unit?:string) {
     await this.rateLimit.consume('public-booking-catalog', req.ip ?? 'unknown', 60, 300);
-    return this.service.catalog(slug);
+    return this.service.catalog(slug,unit);
   }
 
   @Get(':slug/availability') async availability(
@@ -41,9 +41,10 @@ export class PublicBookingsController {
     @Query('date') date: string,
     @Req() req: AuthRequest,
     @Query('professionalId') professionalId?: string,
+    @Query('unit') unit?:string,
   ) {
     await this.rateLimit.consume('public-booking-availability', req.ip ?? 'unknown', 120, 60);
-    return this.service.availability(slug, serviceId, date, professionalId);
+    return this.service.availability(slug, serviceId, date, professionalId,await this.service.publicUnitId(slug,unit));
   }
 
   @Post(':slug/requests')

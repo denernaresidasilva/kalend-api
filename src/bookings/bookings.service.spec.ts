@@ -4,6 +4,7 @@ import { BookingsService } from './bookings.service.js';
 function setup() {
   const company = { id: '11111111-1111-4111-8111-111111111111', name: 'Estúdio QA', slug: 'estudio-qa', timezone: 'America/Sao_Paulo', isActive: true, administrativeStatus: 'ACTIVE' };
   const prisma = {
+    businessUnit:{findMany:vi.fn().mockResolvedValue([])},
     waitlistSettings: { findUnique:vi.fn().mockResolvedValue(null) },
     company: { findUnique: vi.fn().mockResolvedValue(company) },
     service: { findMany: vi.fn().mockResolvedValue([]) },
@@ -12,7 +13,7 @@ function setup() {
     customerProfile: { create: vi.fn() },
   };
   Object.assign(prisma, { $transaction: (fn: (tx: typeof prisma) => unknown) => fn(prisma) });
-  const entitlements = { current: vi.fn().mockResolvedValue({ id: 'entitled' }) };
+  const entitlements = { current: vi.fn().mockResolvedValue({ id: 'entitled',plan:{features:[]} }) };
   return { service: new BookingsService(prisma as never, entitlements as never), prisma, entitlements, company };
 }
 

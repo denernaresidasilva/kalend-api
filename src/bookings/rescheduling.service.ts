@@ -1,3 +1,4 @@
+import {professionalUnitScope} from '../units/unit-catalog.js';
 import { unitScope, unitHashInput } from '../units/unit-domain.js';
 import {
   resourceLock,
@@ -133,10 +134,7 @@ export class ReschedulingService {
               id: item.professionalId,
               companyId: actor.companyId,
               active: true,
-              membership: {
-                isActive: true,
-                role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] },
-              },
+              ...professionalUnitScope(actor.unitId??null),
               services: { some: { serviceId: original.serviceId } },
             },
             include: {

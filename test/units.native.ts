@@ -1661,3 +1661,274 @@ test('agenda lists and decisions stay in main and replacing availability preserv
     ).unitId,
   ).toBe(f.draft.id);
 });
+
+test('unit catalog bootstraps only main, audits concurrent assignment and scopes public and POS catalogs', async () => {
+  const main = await db.businessUnit.findFirstOrThrow({
+    where: { companyId: a.company.id, isDefault: true },
+  });
+  const service = await db.service.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Catálogo por unidade QA',
+      durationMinutes: 30,
+      priceCents: 100,
+    },
+  });
+  const pro = await db.professionalProfile.create({
+    data: {
+      companyId: a.company.id,
+      membershipId: a.actor.membershipId,
+      displayName: 'Profissional catálogo QA',
+    },
+  });
+  await db.serviceProfessional.create({
+    data: {
+      companyId: a.company.id,
+      serviceId: service.id,
+      professionalId: pro.id,
+    },
+  });
+  const draft = await units.createDraft(a.actor, {
+    id: randomUUID(),
+    name: 'Catálogo filial QA',
+    slug: 'catalogo-filial',
+  });
+  expect(await db.unitService.count({ where: { serviceId: service.id } })).toBe(
+    1,
+  );
+  expect(
+    await db.unitProfessional.count({ where: { professionalId: pro.id } }),
+  ).toBe(1);
+  expect(
+    (await units.catalog(a.actor, draft.id, { kind: 'SERVICE' })).records[0]
+      .assigned,
+  ).toBe(false);
+  const assign = {
+    kind: 'SERVICE',
+    recordId: service.id,
+    enabled: true,
+    expectedAssigned: false,
+  };
+  await Promise.all([
+    units.setCatalog(a.actor, draft.id, assign),
+    units.setCatalog(a.actor, draft.id, assign),
+  ]);
+  expect(
+    await db.administrativeAudit.count({
+      where: { entityId: draft.id, action: 'UNIT_CATALOG_CHANGED' },
+    }),
+  ).toBe(1);
+  await units.setCatalog(a.actor, draft.id, {
+    kind: 'PROFESSIONAL',
+    recordId: pro.id,
+    enabled: true,
+    expectedAssigned: false,
+  });
+  await expect(
+    units.catalog(b.actor, main.id, { kind: 'SERVICE' }),
+  ).rejects.toThrow();
+  await expect(
+    units.setCatalog({ ...a.actor, role: 'PROFESSIONAL' }, draft.id, assign),
+  ).rejects.toThrow();
+  await expect(
+    db.unitService.create({
+      data: {
+        companyId: b.company.id,
+        unitId: draft.id,
+        serviceId: service.id,
+      },
+    }),
+  ).rejects.toThrow();
+  const bookings = new BookingsService(db as never, rights),
+    ops = new OperationsService(db as never, rights);
+  expect(
+    (await bookings.catalog(a.company.slug)).services.map((s) => s.id),
+  ).toEqual([service.id]);
+  await units.setCatalog(a.actor, main.id, {
+    ...assign,
+    enabled: false,
+    expectedAssigned: true,
+  });
+  expect((await bookings.catalog(a.company.slug)).services).toHaveLength(0);
+  expect((await ops.catalog(a.actor)).services).toHaveLength(0);
+  const sale = await ops.openSale(a.actor, { idempotencyKey: randomUUID() });
+  await expect(
+    ops.addLine(a.actor, sale.id, {
+      serviceId: service.id,
+      professionalId: pro.id,
+    }),
+  ).rejects.toThrow('indisponível');
+  expect(
+    await db.unitService.count({
+      where: { serviceId: service.id, unitId: draft.id },
+    }),
+  ).toBe(1);
+  expect(
+    await db.professionalProfile.count({
+      where: { membershipId: a.actor.membershipId },
+    }),
+  ).toBe(1);
+});
+
+test('unit catalog removal preserves future obligations and audit failure rolls assignment back', async () => {
+  const main = await db.businessUnit.findFirstOrThrow({
+    where: { companyId: a.company.id, isDefault: true },
+  });
+  const service = await db.service.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Vínculo com compromisso QA',
+      durationMinutes: 30,
+      priceCents: 100,
+    },
+  });
+  const pro = await db.professionalProfile.create({
+    data: {
+      companyId: a.company.id,
+      membershipId: a.actor.membershipId,
+      displayName: 'Equipe QA',
+    },
+  });
+  const customer = await db.customerProfile.create({
+    data: { companyId: a.company.id, name: 'Cliente fictício QA' },
+  });
+  await db.bookingRequest.create({
+    data: {
+      companyId: a.company.id,
+      customerId: customer.id,
+      idempotencyKey: randomUUID(),
+      requestHash: 'fixture',
+      termsVersion: 'QA-schema',
+      privacyVersion: 'QA-schema',
+      status: 'CONFIRMED',
+      holdExpiresAt: new Date(),
+      items: {
+        create: {
+          serviceId: service.id,
+          professionalId: pro.id,
+          serviceName: service.name,
+          durationMinutes: 30,
+          priceCents: 100,
+          startsAt: new Date(Date.now() + 86400000),
+          endsAt: new Date(Date.now() + 88200000),
+        },
+      },
+    },
+  });
+  for (const [kind, recordId] of [
+    ['SERVICE', service.id],
+    ['PROFESSIONAL', pro.id],
+  ])
+    await expect(
+      units.setCatalog(a.actor, main.id, {
+        kind,
+        recordId,
+        enabled: false,
+        expectedAssigned: true,
+      }),
+    ).rejects.toThrow('aberto');
+  const draft = await units.createDraft(a.actor, {
+    id: randomUUID(),
+    name: 'Rollback catálogo QA',
+    slug: 'rollback-catalogo',
+  });
+  await pool.query(
+    `CREATE FUNCTION qa_catalog_audit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='UNIT_CATALOG_CHANGED' THEN RAISE EXCEPTION 'QA_FAIL'; END IF; RETURN NEW; END $$;CREATE TRIGGER qa_catalog_audit_fail BEFORE INSERT ON "AdministrativeAudit" FOR EACH ROW EXECUTE FUNCTION qa_catalog_audit_fail()`,
+  );
+  try {
+    await expect(
+      units.setCatalog(a.actor, draft.id, {
+        kind: 'SERVICE',
+        recordId: service.id,
+        enabled: true,
+        expectedAssigned: false,
+      }),
+    ).rejects.toThrow('QA_FAIL');
+    expect(
+      await db.unitService.count({
+        where: { unitId: draft.id, serviceId: service.id },
+      }),
+    ).toBe(0);
+  } finally {
+    await pool.query(
+      'DROP TRIGGER qa_catalog_audit_fail ON "AdministrativeAudit"; DROP FUNCTION qa_catalog_audit_fail()',
+    );
+  }
+  expect(await financialSnapshot()).toBe(legacyBefore);
+});
+
+test('public main aliases preserve request idempotency and never expose or accept draft unit selection', async () => {
+  const bookings = new BookingsService(db as never, rights);
+  const service = await db.service.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Agenda pública unidade QA',
+      durationMinutes: 30,
+      priceCents: 100,
+    },
+  });
+  const professional = await db.professionalProfile.create({
+    data: {
+      companyId: a.company.id,
+      membershipId: a.actor.membershipId,
+      displayName: 'Equipe pública QA',
+    },
+  });
+  await db.serviceProfessional.create({
+    data: {
+      companyId: a.company.id,
+      serviceId: service.id,
+      professionalId: professional.id,
+    },
+  });
+  await bookings.setAvailability(a.company.id, professional.id, {
+    windows: Array.from({ length: 7 }, (_, weekday) => ({
+      weekday,
+      startMinute: 0,
+      endMinute: 1440,
+    })),
+  });
+  const draft = await units.createDraft(a.actor, {
+    id: randomUUID(),
+    name: 'Oculta do público QA',
+    slug: 'oculta-publico',
+  });
+  const catalog = await bookings.catalog(a.company.slug, 'principal');
+  expect(catalog.unitId).toBeNull();
+  expect(catalog.units).toHaveLength(1);
+  expect(catalog.units[0].isDefault).toBe(true);
+  expect(await bookings.publicUnitId(a.company.slug, 'principal')).toBeNull();
+  for (const value of [draft.slug, 'inexistente', randomUUID(), ['principal']])
+    await expect(bookings.catalog(a.company.slug, value)).rejects.toThrow();
+  const body = {
+    unitSlug: 'principal',
+    idempotencyKey: randomUUID(),
+    termsAccepted: true,
+    customer: {
+      name: 'Cliente público fictício QA',
+      email: randomUUID() + '@qa.invalid',
+      phone: '+5511999990022',
+    },
+    items: [
+      {
+        serviceId: service.id,
+        professionalId: professional.id,
+        startsAt: new Date(Date.now() + 86400000).toISOString(),
+      },
+    ],
+  };
+  const first = await bookings.request(a.company.slug, body);
+  const { unitSlug: _unit, ...legacy } = body;
+  expect((await bookings.request(a.company.slug, legacy)).id).toBe(first.id);
+  expect(
+    (await db.bookingRequest.findUniqueOrThrow({ where: { id: first.id } }))
+      .unitId,
+  ).toBeNull();
+  await expect(
+    bookings.request(a.company.slug, {
+      ...body,
+      idempotencyKey: randomUUID(),
+      unitSlug: draft.slug,
+    }),
+  ).rejects.toThrow('indisponível');
+});

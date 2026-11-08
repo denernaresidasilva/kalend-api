@@ -1,3 +1,4 @@
+import {catalogScope,professionalUnitScope} from '../units/unit-catalog.js';
 import {assertNewUnitOperation} from '../units/unit-domain.js';
 import {resourceLock,resourceIds,resourceCalendar,assertResources,reserveResources} from '../resources/resource-domain.js';
 import {parseAttribution,recordAttribution} from '../campaigns/attribution.js';
@@ -45,19 +46,30 @@ export class BookingsService {
   private async publicCompany(slug: string) {
     const company = await this.prisma.company.findUnique({ where: { slug }, select: { id: true, name: true, slug: true, timezone: true, isActive: true, administrativeStatus: true } });
     if (!company || !company.isActive || company.administrativeStatus !== 'ACTIVE') throw new NotFoundException('Estabelecimento não encontrado.');
-    await this.entitlements.current(company.id);
-    return company;
+    const subscription=await this.entitlements.current(company.id);
+    return {...company,subscription};
   }
 
-  async catalog(slug: string) {
-    const company = await this.publicCompany(slug);
+  private async resolvePublicUnit(companyId:string,value:unknown){
+    if(value===undefined)return null;
+    if(typeof value!=='string'||! /^[a-z0-9][a-z0-9-]{0,79}$/.test(value))throw new BadRequestException('Unidade inválida.');
+    const unit=await this.prisma.businessUnit.findFirst({where:{companyId,slug:value,active:true,activatedAt:{not:null},archivedAt:null},select:{id:true,isDefault:true}});
+    if(!unit)throw new NotFoundException('Unidade indisponível.');
+    const unitId=unit.isDefault?null:unit.id;
+    if(unitId)await assertNewUnitOperation(this.prisma,{companyId,unitId},this.entitlements);
+    return unitId;
+  }
+  async publicUnitId(slug:string,value:unknown){const company=await this.publicCompany(slug);return this.resolvePublicUnit(company.id,value);}
+  async catalog(slug: string,unitSlug?:unknown) {
+    const company = await this.publicCompany(slug),unitId=await this.resolvePublicUnit(company.id,unitSlug);
     const services = await this.prisma.service.findMany({
-      where: { companyId: company.id, active: true, public: true, professionalLinks: { some: { professional: { active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } } } } },
-      select: { id: true, name: true, description: true, category: true, durationMinutes: true, priceCents: true, professionalLinks: { where: { professional: { active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } } }, select: { professional: { select: { id: true, displayName: true } } } } },
+      where: { companyId: company.id,...catalogScope(unitId), active: true, public: true, professionalLinks: { some: { professional: { active: true,...professionalUnitScope(unitId) } } } },
+      select: { id: true, name: true, description: true, category: true, durationMinutes: true, priceCents: true, professionalLinks: { where: { professional: { active: true,...professionalUnitScope(unitId) } }, select: { professional: { select: { id: true, displayName: true } } } } },
       orderBy: [{ category: 'asc' }, { name: 'asc' }],
     });
     const waitlist=await this.prisma.waitlistSettings.findUnique({where:{companyId:company.id}});
-    return { company: { name: company.name, slug: company.slug }, waitlistEnabled:waitlist?.enabled??false, timezone: company.timezone, services: services.map(({ professionalLinks, ...service }) => ({ ...service, professionals: professionalLinks.map(({ professional }) => ({ id: professional.id, name: professional.displayName })) })) };
+    const units=await this.prisma.businessUnit.findMany({where:{companyId:company.id,active:true,activatedAt:{not:null},archivedAt:null,...(company.subscription.plan.features.some(f=>f.code==='multi_units'&&f.enabled)?{}:{isDefault:true})},select:{id:true,name:true,slug:true,isDefault:true},orderBy:[{isDefault:'desc'},{name:'asc'},{id:'asc'}],take:100});
+    return { unitId,units,company: { name: company.name, slug: company.slug }, waitlistEnabled:waitlist?.enabled??false, timezone: company.timezone, services: services.map(({ professionalLinks, ...service }) => ({ ...service, professionals: professionalLinks.map(({ professional }) => ({ id: professional.id, name: professional.displayName })) })) };
   }
 
   async availability(slug: string, serviceIdValue: unknown, dateValue: unknown, professionalIdValue?: unknown,unitId:string|null=null) {
@@ -68,7 +80,7 @@ export class BookingsService {
     const day = new Date(`${dateValue}T12:00:00.000Z`);
     if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== dateValue) throw new BadRequestException('Informe uma data válida.');
     const weekday = day.getUTCDay();
-    const service = await this.prisma.service.findFirst({ where: { id: serviceId, companyId: company.id, active: true, public: true }, select: { id: true, durationMinutes: true, professionalLinks: { where: { professional: { active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }, ...(professionalIdValue ? { professionalId: uuid(professionalIdValue) } : {}) }, select: { professional: { select: { id: true, displayName: true, availability: { where: { weekday,unitId, active: true }, select: { startMinute: true, endMinute: true } } } } } } } });
+    const service = await this.prisma.service.findFirst({ where: { id: serviceId, companyId: company.id,...catalogScope(unitId), active: true, public: true }, select: { id: true, durationMinutes: true, professionalLinks: { where: { professional: { active: true,...professionalUnitScope(unitId) }, ...(professionalIdValue ? { professionalId: uuid(professionalIdValue) } : {}) }, select: { professional: { select: { id: true, displayName: true, availability: { where: { weekday,unitId, active: true }, select: { startMinute: true, endMinute: true } } } } } } } });
     if (!service) throw new NotFoundException('Serviço não encontrado.');
     const startBound = new Date(`${dateValue}T00:00:00.000Z`);
     startBound.setUTCHours(startBound.getUTCHours() - 15);
@@ -99,7 +111,8 @@ export class BookingsService {
 
   async request(slug: string, input: unknown, retry = 0, authenticatedUserId?: string): Promise<PublicBookingRequest> {
     const company = await this.publicCompany(slug);
-    const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId', 'attribution']);
+    const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId', 'attribution','unitSlug']);
+    const unitId=await this.resolvePublicUnit(company.id,body.unitSlug);
     const idempotencyKey = string(body.idempotencyKey, 'idempotencyKey', 80);
     if (!/^[0-9a-f-]{36}$/i.test(idempotencyKey)) throw new BadRequestException('Chave de solicitação inválida.');
     if (body.termsAccepted !== true) throw new BadRequestException('Aceite os termos e o aviso de privacidade para continuar.');
@@ -119,10 +132,10 @@ export class BookingsService {
       return { serviceId: uuid(item.serviceId), professionalId: uuid(item.professionalId), startsAt: parseInstant(item.startsAt) };
     });
     const attribution=parseAttribution(body.attribution);
-    const requestHash = createHash('sha256').update(JSON.stringify({ ...(attribution?{attribution}:{}), name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
+    const requestHash = createHash('sha256').update(JSON.stringify({ ...(unitId?{unitId}:{}),...(attribution?{attribution}:{}), name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
     const replaySelect = { ...publicRequestSelect, requestHash: true,unitId:true } as const;
     const replay = (row: Prisma.BookingRequestGetPayload<{ select: typeof replaySelect }>): PublicBookingRequest => {
-      if (row.unitId !== null || row.requestHash !== requestHash) throw new ConflictException('Chave de solicitação já utilizada com dados diferentes. Envie uma nova solicitação.');
+      if (row.unitId !== unitId || row.requestHash !== requestHash) throw new ConflictException('Chave de solicitação já utilizada com dados diferentes. Envie uma nova solicitação.');
       const { requestHash: _hash, unitId:_unitId, ...result } = row;
       return result;
     };
@@ -133,13 +146,14 @@ export class BookingsService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await resourceLock(tx,company.id);
+        if(unitId)await assertNewUnitOperation(tx,{companyId:company.id,unitId},this.entitlements);
         const profiles: RequestedItem[] = [];
         for (const item of requested) {
-          const service = await tx.service.findFirst({ where: { id: item.serviceId, companyId: company.id, active: true, public: true, professionalLinks: { some: { professionalId: item.professionalId, professional: { active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } } } } }, select: { id: true, name: true, durationMinutes: true, priceCents: true } });
+          const service = await tx.service.findFirst({ where: { id: item.serviceId, companyId: company.id,...catalogScope(unitId), active: true, public: true, professionalLinks: { some: { professionalId: item.professionalId, professional: { active: true,...professionalUnitScope(unitId) } } } }, select: { id: true, name: true, durationMinutes: true, priceCents: true } });
           if (!service) throw new BadRequestException('Um dos serviços ou profissionais não está disponível.');
           if (item.startsAt <= new Date()) throw new ConflictException('Escolha um horário futuro.');
           const end = new Date(item.startsAt.getTime() + service.durationMinutes * 60_000);
-          assertAvailability(item.startsAt, service.durationMinutes, company.timezone, await tx.professionalAvailability.findMany({ where: { companyId: company.id,unitId:null, professionalId: item.professionalId, active: true }, select: { weekday: true, startMinute: true, endMinute: true } }));
+          assertAvailability(item.startsAt, service.durationMinutes, company.timezone, await tx.professionalAvailability.findMany({ where: { companyId: company.id,unitId, professionalId: item.professionalId, active: true }, select: { weekday: true, startMinute: true, endMinute: true } }));
           profiles.push({ ...item, endsAt: end, serviceName: service.name, durationMinutes: service.durationMinutes, priceCents: service.priceCents });
           clientIntervals.push({ professionalId: item.professionalId, startsAt: item.startsAt, endsAt: end });
         }
@@ -159,15 +173,15 @@ export class BookingsService {
         ].sort();
         for (const lockKey of lockKeys) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
         for (const item of profiles) {
-          await assertResources(tx,company.id,item);
+          await assertResources(tx,company.id,item,[],unitId);
           const conflicts = await tx.bookingRequestItem.findMany({ where: { companyId: company.id, professionalId: item.professionalId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
           assertNoOverlap(item.startsAt, item.endsAt, conflicts);
           const customerConflicts = await tx.bookingRequestItem.findMany({ where: { companyId: company.id, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { customerId: customer.id, OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
           assertNoOverlap(item.startsAt, item.endsAt, customerConflicts);
         }
-        const opportunity=opportunityId?await validateWaitlistConversion(tx,company.id,customer.id,opportunityId,profiles):null;
+        const opportunity=opportunityId?await validateWaitlistConversion(tx,company.id,customer.id,opportunityId,profiles,unitId):null;
         const consentedAt = new Date();
-        const created = await tx.bookingRequest.create({ data: { companyId: company.id, customerId: customer.id, idempotencyKey, requestHash, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
+        const created = await tx.bookingRequest.create({ data: { companyId: company.id,unitId, customerId: customer.id, idempotencyKey, requestHash, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
         await reserveResources(tx,company.id,created.id);
         await recordAttribution(tx,this.entitlements,company.id,created.id,attribution);
         if(opportunity)await tx.waitlistOpportunity.update({where:{id:opportunity.id},data:{status:'REQUESTED',requestId:created.id}});
@@ -209,7 +223,7 @@ export class BookingsService {
         for (const item of request.items) {
           await assertResources(tx,companyId,item,request.items.map(i=>i.id),unitId);
           if (item.startsAt <= new Date()) throw new ConflictException('Não é possível confirmar um horário passado.');
-          const professional = await tx.professionalProfile.findFirst({ where: { id: item.professionalId, companyId, active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }, select: { id: true } });
+          const professional = await tx.professionalProfile.findFirst({ where: { id: item.professionalId, companyId, active: true,...professionalUnitScope(unitId) }, select: { id: true } });
           if (!professional) throw new ConflictException('O profissional não está mais disponível.');
           const company = await tx.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
           assertAvailability(item.startsAt, item.durationMinutes, company.timezone, await tx.professionalAvailability.findMany({ where: { companyId,unitId, professionalId: item.professionalId, active: true }, select: { weekday: true, startMinute: true, endMinute: true } }));
@@ -366,7 +380,7 @@ export class BookingsService {
     });
     assertNoScheduleOverlap(windows);
     return this.prisma.$transaction(async (tx) => {
-      if (!(await tx.professionalProfile.findFirst({ where: { id: professionalId, companyId } }))) throw new NotFoundException('Profissional não encontrado.');
+      if (!(await tx.professionalProfile.findFirst({ where: { id: professionalId, companyId,...catalogScope(unitId) } }))) throw new NotFoundException('Profissional não encontrado nesta unidade.');
       await tx.professionalAvailability.deleteMany({ where: { companyId,unitId, professionalId } });
       if (windows.length) await tx.professionalAvailability.createMany({ data: windows });
       return tx.professionalAvailability.findMany({ where: { companyId,unitId, professionalId }, orderBy: [{ weekday: 'asc' }, { startMinute: 'asc' }] });

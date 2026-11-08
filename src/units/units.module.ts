@@ -29,6 +29,20 @@ export class UnitsController {
   @Get() list(@Req() req: AuthRequest, @Query() q: Record<string, string>) {
     return this.service.list(operator(req), q);
   }
+  @Get(':id/catalog') catalog(
+    @Req() req: AuthRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() q: Record<string, string>,
+  ) {
+    return this.service.catalog(operator(req), id, q);
+  }
+  @Post(':id/catalog') setCatalog(
+    @Req() req: AuthRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.setCatalog(operator(req), id, body);
+  }
   @Post('drafts') create(@Req() req: AuthRequest, @Body() body: unknown) {
     return this.service.createDraft(operator(req), body);
   }

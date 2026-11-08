@@ -1,3 +1,4 @@
+import {catalogScope,professionalUnitScope} from '../units/unit-catalog.js';
 import {unitScope,unitHashInput,assertUnitAccess,assertNewUnitOperation} from '../units/unit-domain.js';
 import {startResourceUse,finishResourceUse} from '../resources/resource-domain.js';
 import { assertCapabilities, type Capability } from '../auth/capabilities.js';
@@ -78,8 +79,8 @@ export class OperationsService {
     await this.assertRead(actor, cashiers, ['pos']);
     const [products, services, professionals, coupons] = await Promise.all([
       this.db.posProduct.findMany({ where: { companyId: actor.companyId,giftCard:{is:null} }, orderBy: { name: 'asc' } }),
-      this.db.service.findMany({ where: { companyId: actor.companyId, active: true }, select: { id: true, name: true, priceCents: true } }),
-      this.db.professionalProfile.findMany({ where: { companyId: actor.companyId, active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }, select: { id: true, displayName: true, services: { select: { serviceId: true } } } }),
+      this.db.service.findMany({ where: { companyId: actor.companyId,...catalogScope(actor.unitId??null), active: true }, select: { id: true, name: true, priceCents: true } }),
+      this.db.professionalProfile.findMany({ where: { companyId: actor.companyId, active: true,...professionalUnitScope(actor.unitId??null) }, select: { id: true, displayName: true, services: { select: { serviceId: true } } } }),
       this.db.posCoupon.findMany({ where: { companyId: actor.companyId }, orderBy: { createdAt: 'desc' } }),
     ]); return { products, services, professionals, coupons };
   }
@@ -146,7 +147,7 @@ export class OperationsService {
       let name: string, unitPriceCents: number; let serviceId: string | undefined, productId: string | undefined, professionalId: string | undefined;
       if (body.serviceId) {
         serviceId = uuid(body.serviceId); professionalId = uuid(body.professionalId);
-        const service = await tx.service.findFirst({ where: { id: serviceId, companyId: actor.companyId, active: true, professionalLinks: { some: { professionalId, professional: { active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } } } } } });
+        const service = await tx.service.findFirst({ where: { id: serviceId, companyId: actor.companyId,...catalogScope(actor.unitId??null), active: true, professionalLinks: { some: { professionalId, professional: { active: true,...professionalUnitScope(actor.unitId??null) } } } } });
         if (!service) throw new BadRequestException('Serviço ou profissional indisponível nesta empresa.'); name = service.name; unitPriceCents = service.priceCents;
       } else {
         productId = uuid(body.productId); const product = await tx.posProduct.findFirst({ where: { id: productId, companyId: actor.companyId, active: true } }); if (!product) throw new BadRequestException('Produto indisponível nesta empresa.');const packageDefinition=await tx.posPackageDefinition.findUnique({where:{productId:product.id}});if(packageDefinition){await this.entitlements.assertFeature(actor.companyId,'packages',tx);await assertPackageSaleable(tx,actor.companyId,product.id);if((body.quantity??1)!==1||!sale.customerId)throw new ConflictException('Venda um pacote por item e identifique o cliente na comanda.');if(await tx.posSaleLine.count({where:{companyId:actor.companyId,saleId:id,product:{packageDefinition:{isNot:null}}}})>=10)throw new ConflictException('Limite de dez pacotes por comanda.');} name = product.name; unitPriceCents = product.priceCents;

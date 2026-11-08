@@ -1,3 +1,5 @@
+import {catalogScope,professionalUnitScope} from '../units/unit-catalog.js';
+import {assertNewUnitOperation} from '../units/unit-domain.js';
 import { unitScope } from '../units/unit-domain.js';
 import {
   BadRequestException,
@@ -47,6 +49,7 @@ export class WaitlistService {
         'preferences',
         'customer',
         'termsAccepted',
+        'unitSlug',
       ]),
       key = uuid(b.idempotencyKey),
       p = waitPreferences(b.preferences);
@@ -63,14 +66,16 @@ export class WaitlistService {
       !/^\+?[1-9]\d{9,14}$/.test(phone)
     )
       throw new BadRequestException('Contato inválido.');
+    const unitId=await this.bookings.publicUnitId(slug,b.unitSlug);
     const hash = createHash('sha256')
-      .update(JSON.stringify({ p, name, email, phone, userId: userId ?? null }))
+      .update(JSON.stringify({...(unitId?{unitId}:{}), p, name, email, phone, userId: userId ?? null }))
       .digest('hex');
     return withBillingConflictRetry(() =>
       this.db.$transaction(
         async (tx) => {
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${company.id + ':waitlist'},0))::text`;
           await this.entitlements.current(company.id, tx);
+          if(unitId)await assertNewUnitOperation(tx,{companyId:company.id,unitId},this.entitlements);
           if (
             !(await tx.waitlistSettings.findFirst({
               where: { companyId: company.id, enabled: true },
@@ -86,7 +91,7 @@ export class WaitlistService {
             },
           });
           if (old) {
-            if (old.unitId !== null || old.requestHash !== hash)
+            if (old.unitId !== unitId || old.requestHash !== hash)
               throw new ConflictException('Chave já utilizada.');
             return { id: old.id, status: old.status };
           }
@@ -94,6 +99,7 @@ export class WaitlistService {
             where: {
               id: p.serviceId,
               companyId: company.id,
+              ...catalogScope(unitId),
               active: true,
               public: true,
               professionalLinks: {
@@ -103,10 +109,7 @@ export class WaitlistService {
                     : {}),
                   professional: {
                     active: true,
-                    membership: {
-                      isActive: true,
-                      role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] },
-                    },
+                    ...professionalUnitScope(unitId),
                   },
                 },
               },
@@ -158,7 +161,7 @@ export class WaitlistService {
           const duplicate = await tx.waitlistEntry.findFirst({
             where: {
               companyId: company.id,
-              unitId: null,
+              unitId,
               customerId: customer.id,
               serviceId: p.serviceId,
               status: 'WAITING',
@@ -169,6 +172,7 @@ export class WaitlistService {
           const entry = await tx.waitlistEntry.create({
             data: {
               companyId: company.id,
+              unitId,
               customerId: customer.id,
               ...p,
               idempotencyKey: key,
@@ -296,6 +300,7 @@ export class WaitlistService {
         status: true,
         fromDate: true,
         toDate: true,
+        unit:{select:{slug:true,name:true}},
         service: { select: { id: true, name: true } },
         opportunities: {
           where: { status: 'OFFERED', expiresAt: { gt: new Date() } },
@@ -407,7 +412,7 @@ export class WaitlistService {
           status: 'WAITING',
           customer: { userId: { not: null }, user: { isActive: true } },
         },
-        include: { service: true },
+        include: { service: true,unit:{select:{slug:true}} },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: 100,
       });
@@ -601,7 +606,7 @@ export class WaitlistService {
                           dateStyle: 'short',
                           timeStyle: 'short',
                         }).format(startsAt),
-                        url_agenda: `${origin}/agendar/${encodeURIComponent(cfg.company.slug)}?opportunity=${offer.id}`,
+                        url_agenda: `${origin}/agendar/${encodeURIComponent(cfg.company.slug)}?opportunity=${offer.id}${entry.unit?'&unit='+encodeURIComponent(entry.unit.slug):''}`,
                       },
                     );
                     if (!event) {

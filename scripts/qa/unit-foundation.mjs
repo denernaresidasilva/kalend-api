@@ -17,6 +17,38 @@ export async function runUnitFoundationSmoke(root){
   const id=created.request().postDataJSON().id,list=await(await owner.c.request.get(identity.api+'/units')).json(),unit=list.units.find(u=>u.id===id);if(!unit||unit.active||unit.isDefault||unit.activatedAt||list.current!==2||list.additionalOperationalUnitsReady!==false)throw Error('UNIT_DRAFT_NOT_PERSISTED');
   if((await owner.c.request.post(identity.api+'/auth/unit',{data:{companyId:list.units[0].companyId,unitId:id}})).status()!==404)throw Error('DRAFT_SELECTED_AS_OPERATIONAL_UNIT');
   results.push({case:'OWNER_REAL_FORM_DEFAULT_UNIT_AND_PLAN_COUNT_WITH_INACTIVE_DRAFT',status:'PASS'});
+  await owner.page.getByText('Gerenciar vínculos de '+name,{exact:true}).click();
+  const catalogRegion=owner.page.getByRole('region',{name:'Vínculos de '+name,exact:true});
+  for(const kind of ['SERVICE','PROFESSIONAL']){
+    await owner.page.getByLabel('Tipo de vínculo de '+name,{exact:true}).selectOption(kind);
+    const catalogResponse=await owner.c.request.get(identity.api+'/units/'+id+'/catalog?kind='+kind);
+    if(catalogResponse.status()!==200)throw Error('UNIT_CATALOG_READ_FAILED');
+    const catalog=await catalogResponse.json(),record=catalog.records.find(r=>r.active);
+    if(!record||record.assigned)throw Error('DRAFT_CATALOG_NOT_EMPTY');
+    const checkbox=catalogRegion.getByLabel(record.name,{exact:true});
+    await expect(checkbox).toBeVisible();
+    const [assigned]=await Promise.all([owner.page.waitForResponse(r=>r.url()===identity.api+'/units/'+id+'/catalog'&&r.request().method()==='POST'),checkbox.check()]);
+    if(assigned.status()!==201)throw Error('UNIT_CATALOG_ASSIGN_FAILED');
+    await expect(checkbox).toBeChecked();
+    if(!(await(await owner.c.request.get(identity.api+'/units/'+id+'/catalog?kind='+kind)).json()).records.find(r=>r.id===record.id)?.assigned)throw Error('UNIT_CATALOG_NOT_PERSISTED');
+  }
+  if((await owner.c.request.post(identity.api+'/auth/unit',{data:{companyId:identity.companies.find(c=>c.label==='A').id,unitId:id}})).status()!==404)throw Error('CATALOG_CONFIGURATION_ACTIVATED_DRAFT');
+  for(const width of [320,360,375,390,430,768,1024,1366]){await owner.page.setViewportSize({width,height:900});if(await owner.page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('UNIT_CATALOG_OVERFLOW_'+width);}
+  results.push({case:'REAL_UNIT_CATALOG_ASSIGNMENT_SERVICE_PROFESSIONAL_PRESERVES_DRAFT_AND_MOBILE',status:'PASS'});
+  const mePublic=await(await owner.c.request.get(identity.api+'/auth/me')).json(),publicSlug=mePublic.memberships.find(m=>m.company.id===mePublic.selectedCompanyId).company.slug;
+  const publicCatalog=await(await owner.c.request.get(identity.api+'/public/booking/'+encodeURIComponent(publicSlug)+'/catalog?unit=principal')).json(),publicService=publicCatalog.services[0],publicPro=publicService?.professionals[0];
+  if(!publicService||!publicPro||publicCatalog.units.some(u=>!u.isDefault))throw Error('PUBLIC_MAIN_CATALOG_INVALID');
+  const publicDate=new Date(Date.now()+2*86400000).toISOString().slice(0,10),publicSlots=await(await owner.c.request.get(identity.api+'/public/booking/'+encodeURIComponent(publicSlug)+'/availability?'+new URLSearchParams({unit:'principal',serviceId:publicService.id,professionalId:publicPro.id,date:publicDate}))).json(),publicSlot=publicSlots.professionals.find(p=>p.id===publicPro.id)?.slots[0];
+  if(!publicSlot)throw Error('PUBLIC_UNIT_QA_SLOT_REQUIRED');
+  const publicContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});contexts.push(publicContext);await publicContext.tracing.start({screenshots:true,snapshots:true,sources:true});await publicContext.route('**/*',r=>[identity.web,identity.api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());const publicPage=await publicContext.newPage();publicPage.setDefaultTimeout(20000);publicPage.on('pageerror',()=>failures.push('PUBLIC_UNIT_PAGE_ERROR'));
+  const publicUrl=new URL('/agendar/'+encodeURIComponent(publicSlug),identity.web);publicUrl.search=new URLSearchParams({unit:'principal',serviceId:publicService.id,professionalId:publicPro.id,startsAt:publicSlot}).toString();
+  await publicPage.goto(publicUrl.toString());await publicPage.getByRole('button',{name:'Solicitar agendamento',exact:true}).click();await publicPage.getByLabel('Nome completo',{exact:true}).fill('Cliente público unidade fictício QA');await publicPage.getByLabel('E-mail',{exact:true}).fill('qa-unit-public+'+randomUUID()+'@qa.invalid');await publicPage.getByLabel('WhatsApp',{exact:true}).fill('+5511999990033');await publicPage.locator('input[name=terms]').check();
+  const [publicRequested]=await Promise.all([publicPage.waitForResponse(r=>r.url().endsWith('/requests')&&r.request().method()==='POST'),publicPage.getByRole('button',{name:'Enviar solicitação',exact:true}).click()]);
+  if(publicRequested.status()!==201||publicRequested.request().postDataJSON().unitSlug!=='principal')throw Error('PUBLIC_UNIT_REQUEST_CONTEXT_MISSING');
+  const publicBooking=await publicRequested.json();await expect(publicPage.getByRole('heading',{name:'Solicitação enviada com sucesso!',exact:true})).toBeVisible();
+  if(!(await(await owner.c.request.get(identity.api+'/booking/requests')).json()).some(r=>r.id===publicBooking.id))throw Error('PUBLIC_UNIT_REQUEST_NOT_IN_MAIN');
+  await publicPage.goto(identity.web+'/agendar/'+encodeURIComponent(publicSlug)+'?unit='+encodeURIComponent(slug));await expect(publicPage.getByRole('alert').filter({hasText:'não está disponível'})).toBeVisible();if(await publicPage.getByRole('button',{name:'Solicitar agendamento',exact:true}).isVisible())throw Error('DRAFT_PUBLIC_BOOKING_VISIBLE');
+  results.push({case:'PUBLIC_REAL_MAIN_UNIT_LINK_CART_REQUEST_AND_DRAFT_REJECTION',status:'PASS'});
   const renamed='Centro fictício QA <teste>';await owner.page.getByLabel('Novo nome de '+name,{exact:true}).fill(renamed);const [saved]=await Promise.all([owner.page.waitForResponse(r=>r.url()===identity.api+'/units/'+id+'/name'&&r.request().method()==='POST'),owner.page.getByRole('button',{name:'Salvar nome de '+name,exact:true}).click()]);if(saved.status()!==201)throw Error('UNIT_RENAME_FAILED');await expect(owner.page.getByRole('heading',{name:renamed,exact:true})).toBeVisible();
   owner.page.once('dialog',d=>d.accept());await owner.page.getByRole('button',{name:'Arquivar preparação de '+renamed,exact:true}).click();await expect(owner.page.getByRole('status').filter({hasText:'Preparação arquivada'})).toBeVisible();await owner.page.getByLabel('Mostrar preparações arquivadas',{exact:true}).check();await expect(owner.page.getByRole('heading',{name:renamed,exact:true})).toBeVisible();
   for(const width of [320,360,375,390,430,768,1024,1366]){await owner.page.setViewportSize({width,height:900});if(await owner.page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('UNIT_LAYOUT_OVERFLOW_'+width);}
