@@ -7,10 +7,37 @@ on:
 
 concurrency:
   group: kalend-api-dev
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
+  quality:
+    name: Qualidade antes da publicação
+    runs-on: ubuntu-24.04
+    env:
+      DOTENV_CONFIG_PATH: /dev/null
+      DATABASE_URL: postgresql://unused:unused@127.0.0.1:1/kalend_tooling
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm audit --audit-level=moderate
+      - run: npm run lint
+      - run: npm run test:release
+      - run: env -u DATABASE_URL npm test
+      - run: env -u DATABASE_URL npm run test:e2e
+      - name: PostgreSQL 16 exclusivamente no runner efêmero de CI
+        run: sudo apt-get update && sudo apt-get install -y postgresql-16
+      - run: env -u DATABASE_URL KALEND_PG_BIN=/usr/lib/postgresql/16/bin npm run test:native
+      - run: npm run build
   deploy:
+    needs: quality
     name: Deploy para DEV
     runs-on: ubuntu-latest
 
@@ -27,97 +54,10 @@ jobs:
           port: 22
 
           script: |
-            set -e
-
+            set -eu
             test "$(hostname -s)" = srv1119527
             test "$(id -un)" = kalend-api-dev
-
-            echo "========================================="
-            echo "   KALEND API DEV - DEPLOY"
-            echo "========================================="
-
-            export NVM_DIR="$HOME/.nvm"
-
-            if [ -s "$NVM_DIR/nvm.sh" ]; then
-              . "$NVM_DIR/nvm.sh"
-            fi
-
-            nvm use 24.21.0
-
-            echo ""
-            echo "=== Ambiente ==="
-            echo "Node: $(node --version)"
-            echo "NPM:  $(npm --version)"
-            echo "PM2:  $(pm2 --version)"
-
-            echo ""
-            echo "=== Diretório do projeto ==="
-
             cd /home/kalend-api-dev/htdocs/api-dev.kalend.tech/app
-
-            pwd
-
-            echo ""
-            echo "=== Git ==="
-
             git fetch origin develop
-            git checkout develop
-            git merge --ff-only origin/develop
-
-            echo ""
-            echo "Commit atual:"
-            git log -1 --oneline
-
-            echo ""
-            echo "=== Dependências ==="
-
-            npm ci
-
-            echo ""
-            echo "=== Prisma Generate ==="
-
-            npx prisma generate
-
-            echo ""
-            echo "=== Prisma Migrations ==="
-
-            node scripts/ops/check-dev-migration.mjs
-            npx prisma migrate deploy --config prisma.dev.config.mjs
-
-            echo ""
-            echo "=== Build ==="
-
-            npm run build
-
-            echo ""
-            echo "=== Reiniciando PM2 ==="
-
-            /home/kalend-api-dev/.nvm/versions/node/v24.21.0/bin/pm2 restart kalend-api-dev
-
-            echo ""
-            echo "=== Status PM2 ==="
-
-            /home/kalend-api-dev/.nvm/versions/node/v24.21.0/bin/pm2 status
-
-            echo ""
-            echo "=== Health Check ==="
-
-            for i in {1..15}; do
-              if curl -fsS https://api-dev.kalend.tech/health; then
-                echo ""
-                echo "Health check OK!"
-                exit 0
-              fi
-
-              echo "API ainda iniciando... tentativa $i/15"
-              sleep 2
-            done
-
-            echo ""
-            echo "API não respondeu após 30 segundos."
-            exit 1
-
-            echo ""
-            echo "========================================="
-            echo "       DEPLOY API DEV CONCLUÍDO"
-            echo "========================================="
+            git cat-file -e '${{ github.sha }}^{commit}'
+            git show '${{ github.sha }}:scripts/ops/deploy-dev.sh' | bash -s -- '${{ github.sha }}' api
