@@ -25,7 +25,7 @@ async function bootstrap() {
   app.enableCors({
     origin: authConfig.origins(),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Kalend-Unit'],
     credentials: true,
   });
 

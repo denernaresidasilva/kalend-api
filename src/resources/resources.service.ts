@@ -1,3 +1,4 @@
+import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { companyLocalInstant } from '../common/company-local-time.js';
 import {
   BadRequestException,
@@ -33,21 +34,21 @@ export class ResourcesService {
     @Inject(EntitlementsService) private readonly ents: EntitlementsService,
   ) {}
   private async member(tx: Prisma.TransactionClient, actor: Operator) {
-    if (
-      !['OWNER', 'ADMIN'].includes(actor.role) ||
-      !(await tx.membership.findFirst({
-        where: {
-          id: actor.membershipId,
-          userId: actor.userId,
-          companyId: actor.companyId,
-          role: actor.role as never,
-          isActive: true,
-          user: { isActive: true },
-          company: { isActive: true, administrativeStatus: 'ACTIVE' },
-        },
-      }))
-    )
+    if (!['OWNER', 'ADMIN'].includes(actor.role))
       throw new ForbiddenException();
+    const member = await tx.membership.findFirst({
+      where: {
+        id: actor.membershipId,
+        userId: actor.userId,
+        companyId: actor.companyId,
+        role: actor.role as never,
+        isActive: true,
+        user: { isActive: true },
+        company: { isActive: true, administrativeStatus: 'ACTIVE' },
+      },
+    });
+    if (!member) throw new ForbiddenException();
+    await assertUnitAccess(tx, actor, member);
     await this.ents.assertFeature(actor.companyId, RESOURCE_FEATURE, tx);
   }
   private write<T>(
@@ -76,7 +77,7 @@ export class ResourcesService {
             })
           ).timezone,
           resources: await tx.sharedResource.findMany({
-            where: { companyId: actor.companyId },
+            where: { companyId: actor.companyId, ...unitScope(actor) },
             orderBy: [{ name: 'asc' }, { id: 'asc' }],
             include: {
               uses: {
@@ -96,7 +97,10 @@ export class ResourcesService {
             select: {
               id: true,
               name: true,
-              resourceLinks: { select: { resourceId: true } },
+              resourceLinks: {
+                where: { resource: unitScope(actor) },
+                select: { resourceId: true },
+              },
             },
           }),
         };
@@ -116,6 +120,7 @@ export class ResourcesService {
       if (old) {
         if (
           old.companyId !== actor.companyId ||
+          old.unitId !== (actor.unitId ?? null) ||
           old.name !== name ||
           old.kind !== kind
         )
@@ -129,7 +134,13 @@ export class ResourcesService {
       )
         throw new ConflictException('Limite de 100 recursos por empresa.');
       const row = await tx.sharedResource.create({
-        data: { id, companyId: actor.companyId, name, kind },
+        data: {
+          id,
+          companyId: actor.companyId,
+          ...unitScope(actor),
+          name,
+          kind,
+        },
       });
       await administrativeAudit(
         tx,
@@ -151,7 +162,7 @@ export class ResourcesService {
     return this.write(actor, async (tx) => {
       if (
         !(await tx.sharedResource.findFirst({
-          where: { id, companyId: actor.companyId },
+          where: { id, companyId: actor.companyId, ...unitScope(actor) },
         }))
       )
         throw new NotFoundException();
@@ -170,7 +181,7 @@ export class ResourcesService {
             resourceId: id,
             item: {
               endsAt: { gt: new Date() },
-              request: liveResourceBooking(),
+              request: { ...liveResourceBooking(), ...unitScope(actor) },
             },
           },
         }))
@@ -210,12 +221,21 @@ export class ResourcesService {
         throw new NotFoundException();
       if (
         (await tx.sharedResource.count({
-          where: { companyId: actor.companyId, id: { in: ids }, active: true },
+          where: {
+            companyId: actor.companyId,
+            ...unitScope(actor),
+            id: { in: ids },
+            active: true,
+          },
         })) !== ids.length
       )
         throw new NotFoundException('Recurso ativo não encontrado.');
       const old = await tx.serviceResourceLink.findMany({
-        where: { companyId: actor.companyId, serviceId },
+        where: {
+          companyId: actor.companyId,
+          serviceId,
+          resource: unitScope(actor),
+        },
         select: { resourceId: true },
       });
       if (
@@ -228,7 +248,7 @@ export class ResourcesService {
           where: {
             companyId: actor.companyId,
             endedAt: null,
-            line: { serviceId },
+            line: { serviceId, sale: unitScope(actor) },
           },
         })
       )
@@ -239,7 +259,7 @@ export class ResourcesService {
             companyId: actor.companyId,
             serviceId,
             endsAt: { gt: new Date() },
-            request: liveResourceBooking(),
+            request: { ...liveResourceBooking(), ...unitScope(actor) },
           },
         })
       )
@@ -247,7 +267,11 @@ export class ResourcesService {
           'Há agendamentos futuros ou em andamento deste serviço. Os recursos acordados devem ser preservados.',
         );
       await tx.serviceResourceLink.deleteMany({
-        where: { companyId: actor.companyId, serviceId },
+        where: {
+          companyId: actor.companyId,
+          serviceId,
+          resource: unitScope(actor),
+        },
       });
       if (ids.length)
         await tx.serviceResourceLink.createMany({
@@ -304,6 +328,16 @@ export class ResourcesService {
         endsAt.getTime() - startsAt.getTime() > 366 * 86400000
       )
         throw new BadRequestException('Intervalo inválido.');
+      if (
+        !(await tx.sharedResource.findFirst({
+          where: {
+            id: resourceId,
+            companyId: actor.companyId,
+            ...unitScope(actor),
+          },
+        }))
+      )
+        throw new NotFoundException();
       const old = await tx.resourceBlock.findFirst({ where: { id } });
       if (old) {
         if (
@@ -320,7 +354,12 @@ export class ResourcesService {
         throw new BadRequestException('O bloqueio deve terminar no futuro.');
       if (
         !(await tx.sharedResource.findFirst({
-          where: { id: resourceId, companyId: actor.companyId, active: true },
+          where: {
+            id: resourceId,
+            companyId: actor.companyId,
+            ...unitScope(actor),
+            active: true,
+          },
         }))
       )
         throw new NotFoundException();
@@ -347,7 +386,7 @@ export class ResourcesService {
             item: {
               startsAt: { lt: endsAt },
               endsAt: { gt: startsAt },
-              request: liveResourceBooking(),
+              request: { ...liveResourceBooking(), ...unitScope(actor) },
             },
           },
         })
@@ -400,7 +439,7 @@ export class ResourcesService {
     return this.write(actor, async (tx) => {
       if (
         !(await tx.resourceBlock.findFirst({
-          where: { id, companyId: actor.companyId },
+          where: { id, companyId: actor.companyId, resource: unitScope(actor) },
         }))
       )
         throw new NotFoundException();

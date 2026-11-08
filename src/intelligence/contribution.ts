@@ -50,6 +50,7 @@ export async function contribution(
   companyId: string,
   start: Date,
   end: Date,
+  unitId: string | null = null,
 ) {
   const total = blank('total', 'Total'),
     services = new Map<string, Group>(),
@@ -60,6 +61,7 @@ export async function contribution(
     const sales = await tx.posSale.findMany({
       where: {
         companyId,
+        unitId,
         finalizedAt: { gte: start, lt: end },
         ...(cursor ? { id: { gt: cursor } } : {}),
       },

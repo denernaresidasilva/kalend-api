@@ -1,4 +1,6 @@
-import { requiredCapabilities } from '../auth/capabilities.js';
+import { UnitGuard } from '../units/unit.guard.js';
+import { operator } from '../auth/operator.js';
+export { operator } from '../auth/operator.js';
 import { InventoryService } from './inventory.service.js';
 import { GiftCardsService } from './gift-cards.service.js';
 import { object } from '../common/validation.js';
@@ -24,16 +26,9 @@ import { LoyaltyService } from './loyalty.service.js';
 import { OperationalAutomations } from './automations.service.js';
 import { FinancialReportService } from './financial-report.service.js';
 import { CommissionsService } from './commissions.service.js';
-import { OperationsService, type Operator } from './operations.service.js';
-export const operator = (req: AuthRequest): Operator => ({
-  companyId: req.tenant!.companyId,
-  userId: req.auth.user.id,
-  membershipId: req.tenant!.membershipId,
-  role: req.tenant!.role,
-  requiredCapabilities: requiredCapabilities(req.method,req.path),
-});
+import { OperationsService } from './operations.service.js';
 @Controller('operations/inventory')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class InventoryController {
   constructor(
     @Inject(InventoryService) private readonly service: InventoryService,
@@ -78,7 +73,7 @@ export class InventoryController {
   }
 }
 @Controller('operations/gift-cards')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class GiftCardsController {
   constructor(
     @Inject(GiftCardsService) private readonly service: GiftCardsService,
@@ -119,7 +114,7 @@ export class GiftCardsController {
   }
 }
 @Controller('operations/client-subscriptions')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class ClientSubscriptionsController {
   constructor(
     @Inject(ClientSubscriptionsService)
@@ -155,7 +150,7 @@ export class ClientSubscriptionsController {
   }
 }
 @Controller('operations/packages')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class PackagesController {
   constructor(
     @Inject(PackagesService) private readonly service: PackagesService,
@@ -224,7 +219,7 @@ export class PackagesController {
   }
 }
 @Controller('operations/loyalty')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class LoyaltyController {
   constructor(
     @Inject(LoyaltyService) private readonly service: LoyaltyService,
@@ -252,7 +247,7 @@ export class LoyaltyController {
   }
 }
 @Controller('operations/automations')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class AutomationsController {
   constructor(
     @Inject(OperationalAutomations)
@@ -288,7 +283,7 @@ export class AutomationsController {
   }
 }
 @Controller('operations/financial-report')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class FinancialReportController {
   @Get('entries') @TenantRoles('OWNER', 'ADMIN', 'ACCOUNTANT') entries(
     @Req() r: AuthRequest,
@@ -309,7 +304,7 @@ export class FinancialReportController {
   }
 }
 @Controller('operations/commissions')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class CommissionsController {
   constructor(
     @Inject(CommissionsService)
@@ -348,7 +343,7 @@ export class CommissionsController {
   }
 }
 @Controller('operations')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class OperationsController {
   constructor(
     @Inject(OperationsService) private readonly ops: OperationsService,

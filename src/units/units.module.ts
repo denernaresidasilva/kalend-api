@@ -1,3 +1,4 @@
+import { UnitGuard } from './unit.guard.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { UnitSessionService } from './unit-session.service.js';
 import {
@@ -18,7 +19,7 @@ import { BillingModule } from '../billing/billing.module.js';
 import { TenantGuard, TenantRoles } from '../auth/tenant.guard.js';
 import { ProductAccessGuard } from '../billing/product-access.guard.js';
 import type { AuthRequest } from '../auth/auth.types.js';
-import { operator } from '../operations/operations.controllers.js';
+import { operator } from '../auth/operator.js';
 import { UnitsService } from './units.service.js';
 @Controller('units')
 @UseGuards(TenantGuard, ProductAccessGuard)
@@ -64,6 +65,7 @@ export class UnitSessionController {
 @Module({
   imports: [BillingModule],
   controllers: [UnitsController, UnitSessionController],
-  providers: [UnitsService, UnitSessionService],
+  providers: [UnitsService, UnitSessionService, UnitGuard],
+  exports: [UnitSessionService, UnitGuard],
 })
 export class UnitsModule {}

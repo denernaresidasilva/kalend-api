@@ -1,3 +1,5 @@
+import { UnitsModule } from '../units/units.module.js';
+import { UnitGuard } from '../units/unit.guard.js';
 import {
   Body,
   Controller,
@@ -20,7 +22,7 @@ import type { AuthRequest } from '../auth/auth.types.js';
 import { ExpenseService } from './expense.service.js';
 import { IntelligenceService } from './intelligence.service.js';
 @Controller('business-intelligence')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 @TenantRoles('OWNER', 'ADMIN', 'ACCOUNTANT')
 export class IntelligenceController {
   constructor(
@@ -51,7 +53,7 @@ export class IntelligenceController {
   }
 }
 @Module({
-  imports: [BillingModule, OperationsModule],
+  imports: [BillingModule, OperationsModule, UnitsModule],
   controllers: [IntelligenceController],
   providers: [IntelligenceService, ExpenseService],
 })

@@ -17,5 +17,10 @@ export type AuthIdentity = {
 };
 export type AuthRequest = Request & {
   auth: AuthIdentity;
-  tenant?: { companyId: string; membershipId: string; role: string };
+  tenant?: {
+    companyId: string;
+    membershipId: string;
+    role: string;
+    unitId?: string | null;
+  };
 };

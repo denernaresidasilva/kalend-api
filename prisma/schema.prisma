@@ -250,6 +250,8 @@ model ProfessionalProfile {
 }
 
 model ProfessionalAvailability {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitProfessionalAvailability",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
   id             String @id @default(uuid()) @db.Uuid
   companyId      String @db.Uuid
   professionalId String @db.Uuid
@@ -320,6 +322,8 @@ model CustomerActivation {
 }
 
 model BookingRequest {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitBookingRequest",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  intakeAssignments IntakeAssignment[]
  attribution BookingAttribution?
  scheduleChanges BookingScheduleChange[]
@@ -1044,6 +1048,8 @@ enum PosPaymentMethod {
   OTHER
 }
 model PosCashSession {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitPosCashSession",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  businessExpenses BusinessExpense[]
   commissionPayouts PosCommissionPayout[]
   id String @id @default(uuid()) @db.Uuid
@@ -1107,6 +1113,8 @@ model PosCoupon {
   @@unique([companyId, code])
 }
 model PosSale {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitPosSale",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  verifiedReview VerifiedReview?
  issuedGiftCard PosGiftCard?
  fundedPackageWallets PosPackageWallet[]
@@ -1398,6 +1406,8 @@ model WaitlistSettings {
  updatedAt DateTime @updatedAt
 }
 model WaitlistEntry {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitWaitlistEntry",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
@@ -1812,6 +1822,8 @@ model PosInventorySupplier {
  @@unique([companyId,name])
 }
 model PosInventoryLot {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitPosInventoryLot",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  productId String @db.Uuid
@@ -1838,6 +1850,8 @@ model PosServiceMaterial {
  @@unique([companyId,serviceId,productId])
 }
 model PosInventoryOperation {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitPosInventoryOperation",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
@@ -1955,6 +1969,8 @@ model BookingAttribution {
 }
 
 model BusinessExpense {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitBusinessExpense",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
@@ -2020,6 +2036,8 @@ model ReviewVisibility {
 }
 
 model SharedResource {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitSharedResource",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  uses ResourceUse[]
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
@@ -2187,6 +2205,15 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ scopedWaitlistEntry WaitlistEntry[] @relation("UnitWaitlistEntry")
+ scopedProfessionalAvailability ProfessionalAvailability[] @relation("UnitProfessionalAvailability")
+ scopedSharedResource SharedResource[] @relation("UnitSharedResource")
+ scopedBusinessExpense BusinessExpense[] @relation("UnitBusinessExpense")
+ scopedPosInventoryOperation PosInventoryOperation[] @relation("UnitPosInventoryOperation")
+ scopedPosInventoryLot PosInventoryLot[] @relation("UnitPosInventoryLot")
+ scopedPosCashSession PosCashSession[] @relation("UnitPosCashSession")
+ scopedPosSale PosSale[] @relation("UnitPosSale")
+ scopedBookingRequest BookingRequest[] @relation("UnitBookingRequest")
  authorizedMemberships MembershipUnitAccess[]
  selectedBySessions AuthSession[] @relation("AuthSessionUnit")
  id String @id @default(uuid()) @db.Uuid

@@ -1,3 +1,4 @@
+import { assertUnitAccess } from '../units/unit-domain.js';
 import { hasControlCharacters } from '../common/control-text.js';
 import {
   BadRequestException,
@@ -46,6 +47,7 @@ export class CampaignsService {
     });
     if (!member) throw new ForbiddenException();
     assertCapabilities(member, ['reports']);
+    await assertUnitAccess(tx, actor, member);
     await this.entitlements.current(actor.companyId, tx);
   }
   async create(actor: Operator, input: unknown) {
@@ -226,7 +228,7 @@ export class CampaignsService {
     count(s.id) FILTER(WHERE s."finalizedAt">=${range.start} AND s."finalizedAt"<${range.end})::text AS completed
     FROM "BookingAttribution" a JOIN "BookingRequest" r ON r.id=a."requestId" AND r."companyId"=a."companyId"
     LEFT JOIN "PosSale" s ON s."bookingRequestId"=r.id AND s."companyId"=r."companyId"
-    WHERE a."companyId"=${actor.companyId}::uuid AND a."campaignId" IN (${ids}) GROUP BY a."campaignId"`);
+    WHERE a."companyId"=${actor.companyId}::uuid AND r."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid AND a."campaignId" IN (${ids}) GROUP BY a."campaignId"`);
         const money = await tx.$queryRaw<
           Array<{
             campaignId: string;
@@ -237,9 +239,9 @@ export class CampaignsService {
           }>
         >(Prisma.sql`
     WITH facts AS (
-     SELECT a."campaignId",p."amountCents"::bigint AS amount,p.method='GIFT_CARD' AS gift,FALSE AS refund FROM "PosReceipt" p JOIN "PosSale" s ON s.id=p."saleId" AND s."companyId"=p."companyId" JOIN "BookingAttribution" a ON a."requestId"=s."bookingRequestId" AND a."companyId"=s."companyId" WHERE p."companyId"=${actor.companyId}::uuid AND a."campaignId" IN (${ids}) AND p."createdAt">=${range.start} AND p."createdAt"<${range.end}
+     SELECT a."campaignId",p."amountCents"::bigint AS amount,p.method='GIFT_CARD' AS gift,FALSE AS refund FROM "PosReceipt" p JOIN "PosSale" s ON s.id=p."saleId" AND s."companyId"=p."companyId" JOIN "BookingAttribution" a ON a."requestId"=s."bookingRequestId" AND a."companyId"=s."companyId" WHERE p."companyId"=${actor.companyId}::uuid AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid AND a."campaignId" IN (${ids}) AND p."createdAt">=${range.start} AND p."createdAt"<${range.end}
      UNION ALL
-     SELECT a."campaignId",f."amountCents"::bigint,p.method='GIFT_CARD',TRUE FROM "PosRefund" f JOIN "PosReceipt" p ON p.id=f."receiptId" AND p."companyId"=f."companyId" JOIN "PosSale" s ON s.id=f."saleId" AND s."companyId"=f."companyId" JOIN "BookingAttribution" a ON a."requestId"=s."bookingRequestId" AND a."companyId"=s."companyId" WHERE f."companyId"=${actor.companyId}::uuid AND a."campaignId" IN (${ids}) AND f."createdAt">=${range.start} AND f."createdAt"<${range.end}
+     SELECT a."campaignId",f."amountCents"::bigint,p.method='GIFT_CARD',TRUE FROM "PosRefund" f JOIN "PosReceipt" p ON p.id=f."receiptId" AND p."companyId"=f."companyId" JOIN "PosSale" s ON s.id=f."saleId" AND s."companyId"=f."companyId" JOIN "BookingAttribution" a ON a."requestId"=s."bookingRequestId" AND a."companyId"=s."companyId" WHERE f."companyId"=${actor.companyId}::uuid AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid AND a."campaignId" IN (${ids}) AND f."createdAt">=${range.start} AND f."createdAt"<${range.end}
     ) SELECT "campaignId",coalesce(sum(amount) FILTER(WHERE NOT gift AND NOT refund),0)::text AS received,coalesce(sum(amount) FILTER(WHERE NOT gift AND refund),0)::text AS refunded,coalesce(sum(amount) FILTER(WHERE gift AND NOT refund),0)::text AS "giftRedeemed",coalesce(sum(amount) FILTER(WHERE gift AND refund),0)::text AS "giftRestored" FROM facts GROUP BY "campaignId"`);
         const origin = publicOrigin(process.env.BILLING_PUBLIC_WEB_URL);
         return {

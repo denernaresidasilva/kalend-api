@@ -1,3 +1,4 @@
+import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { uuid } from '../common/validation.js';
 import { contribution } from './contribution.js';
 import {
@@ -38,6 +39,7 @@ export class IntelligenceService {
     });
     if (!member) throw new ForbiddenException();
     assertCapabilities(member, ['reports']);
+    await assertUnitAccess(tx, actor, member);
     await this.entitlements.assertFeature(actor.companyId, BI_FEATURE, tx);
   }
   async expenses(actor: Operator, query: Record<string, string>) {
@@ -57,7 +59,7 @@ export class IntelligenceService {
         return {
           from,
           to,
-          ...(await this.expensePage(tx, actor.companyId, start, end, cursor)),
+          ...(await this.expensePage(tx, actor, start, end, cursor)),
         };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
@@ -65,12 +67,16 @@ export class IntelligenceService {
   }
   private async expensePage(
     tx: Prisma.TransactionClient,
-    companyId: string,
+    actor: Operator,
     start: Date,
     end: Date,
     cursor: string | null = null,
   ) {
-    const where = { companyId, paidAt: { gte: start, lt: end } },
+    const where = {
+        companyId: actor.companyId,
+        ...unitScope(actor),
+        paidAt: { gte: start, lt: end },
+      },
       previous = cursor
         ? await tx.businessExpense.findFirst({
             where: { ...where, id: cursor },
@@ -124,10 +130,10 @@ export class IntelligenceService {
           Array<{ day: string; kind: string; amount: bigint }>
         >(Prisma.sql`
    WITH facts AS (
-    SELECT p."createdAt" AS at,'RECEIPT' AS kind,p."amountCents"::bigint AS amount FROM "PosReceipt" p WHERE p."companyId"=${actor.companyId}::uuid AND p.method<>'GIFT_CARD'
-    UNION ALL SELECT r."createdAt",'REFUND',r."amountCents"::bigint FROM "PosRefund" r JOIN "PosReceipt" p ON p.id=r."receiptId" AND p."companyId"=r."companyId" WHERE r."companyId"=${actor.companyId}::uuid AND p.method<>'GIFT_CARD'
-    UNION ALL SELECT p."createdAt",'PAYOUT',p."amountCents"::bigint FROM "PosCommissionPayout" p WHERE p."companyId"=${actor.companyId}::uuid
-    UNION ALL SELECT e."paidAt",'EXPENSE',e."amountCents"::bigint FROM "BusinessExpense" e WHERE e."companyId"=${actor.companyId}::uuid
+    SELECT p."createdAt" AS at,'RECEIPT' AS kind,p."amountCents"::bigint AS amount FROM "PosReceipt" p WHERE p."companyId"=${actor.companyId}::uuid AND p.method<>'GIFT_CARD' AND EXISTS(SELECT 1 FROM "PosSale" s WHERE s.id=p."saleId" AND s."companyId"=p."companyId" AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid)
+    UNION ALL SELECT r."createdAt",'REFUND',r."amountCents"::bigint FROM "PosRefund" r JOIN "PosReceipt" p ON p.id=r."receiptId" AND p."companyId"=r."companyId" WHERE r."companyId"=${actor.companyId}::uuid AND p.method<>'GIFT_CARD' AND EXISTS(SELECT 1 FROM "PosSale" s WHERE s.id=r."saleId" AND s."companyId"=r."companyId" AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid)
+    UNION ALL SELECT p."createdAt",'PAYOUT',p."amountCents"::bigint FROM "PosCommissionPayout" p WHERE p."companyId"=${actor.companyId}::uuid AND EXISTS(SELECT 1 FROM "PosCommission" c JOIN "PosSale" s ON s.id=c."saleId" AND s."companyId"=c."companyId" WHERE c.id=p."commissionId" AND c."companyId"=p."companyId" AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid)
+    UNION ALL SELECT e."paidAt",'EXPENSE',e."amountCents"::bigint FROM "BusinessExpense" e WHERE e."companyId"=${actor.companyId}::uuid AND e."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid
    ) SELECT to_char(at AT TIME ZONE 'UTC' AT TIME ZONE ${company.timezone},'YYYY-MM-DD') AS day,kind,sum(amount)::bigint AS amount FROM facts WHERE at>=${start} AND at<${end} GROUP BY day,kind ORDER BY day,kind`);
         const totals = {
             receivedCents: 0,
@@ -165,17 +171,24 @@ export class IntelligenceService {
           );
         const { expenses, nextExpenseCursor } = await this.expensePage(
           tx,
-          actor.companyId,
+          actor,
           start,
           end,
         );
         const expenseCount = await tx.businessExpense.count({
           where: {
             companyId: actor.companyId,
+            ...unitScope(actor),
             paidAt: { gte: start, lt: end },
           },
         });
-        const operational = await contribution(tx, actor.companyId, start, end);
+        const operational = await contribution(
+          tx,
+          actor.companyId,
+          start,
+          end,
+          actor.unitId ?? null,
+        );
         return {
           operational,
           from,

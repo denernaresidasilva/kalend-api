@@ -1,3 +1,5 @@
+import { UnitsModule } from '../units/units.module.js';
+import { UnitGuard } from '../units/unit.guard.js';
 import {
   Body,
   Controller,
@@ -19,7 +21,7 @@ import { operator } from '../operations/operations.controllers.js';
 import type { AuthRequest } from '../auth/auth.types.js';
 import { CampaignsService } from './campaigns.service.js';
 @Controller('campaigns')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 @TenantRoles('OWNER', 'ADMIN', 'ACCOUNTANT')
 export class CampaignsController {
   constructor(
@@ -43,7 +45,7 @@ export class CampaignsController {
   }
 }
 @Module({
-  imports: [BillingModule, OperationsModule],
+  imports: [BillingModule, OperationsModule, UnitsModule],
   controllers: [CampaignsController],
   providers: [CampaignsService],
 })

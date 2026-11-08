@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { AuthConfig } from '../auth/auth.config.js';
 export type ReportCursor = {
   companyId: string;
+  unitId?: string | null;
   from: string;
   to: string;
   asOf: string;
@@ -21,7 +22,12 @@ export function encodeReportCursor(state: ReportCursor) {
 }
 export function decodeReportCursor(
   input: string,
-  scope: { companyId: string; from: string; to: string },
+  scope: {
+    companyId: string;
+    unitId?: string | null;
+    from: string;
+    to: string;
+  },
 ): ReportCursor {
   try {
     if (input.length > 2048) throw Error();
@@ -42,6 +48,7 @@ export function decodeReportCursor(
     ) as ReportCursor;
     if (
       state.companyId !== scope.companyId ||
+      (state.unitId ?? null) !== (scope.unitId ?? null) ||
       state.from !== scope.from ||
       state.to !== scope.to ||
       !Number.isFinite(Date.parse(state.asOf)) ||

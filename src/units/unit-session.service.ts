@@ -1,5 +1,6 @@
 import {
   ForbiddenException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
@@ -44,6 +45,7 @@ export class UnitSessionService {
         isActive: true,
         company: { administrativeStatus: 'ACTIVE' },
       },
+      include: { company: { select: { isActive: true, status: true } } },
     });
     if (!member)
       throw new ForbiddenException({
@@ -60,10 +62,16 @@ export class UnitSessionService {
       role: string;
       unitAccessMode: string;
     },
+    selectedUnitId?: string | null,
   ) {
     return tx.businessUnit.findMany({
       where: {
         companyId: member.companyId,
+        ...(selectedUnitId === undefined
+          ? {}
+          : selectedUnitId
+            ? { id: selectedUnitId }
+            : { isDefault: true }),
         archivedAt: null,
         activatedAt: { not: null },
         ...(member.role === 'CLIENT'
@@ -88,6 +96,43 @@ export class UnitSessionService {
       },
       orderBy: [{ isDefault: 'desc' }, { name: 'asc' }, { id: 'asc' }],
       take: 100,
+    });
+  }
+  async operation(identity: AuthIdentity, expectedHeader: unknown) {
+    return this.db.$transaction(async (tx) => {
+      const { session, member, companyId } = await this.current(tx, identity);
+      if (
+        !member.company.isActive ||
+        !['ACTIVE', 'TRIAL'].includes(member.company.status)
+      )
+        throw new ForbiddenException('Empresa indisponível para operação.');
+      const [unit] = await this.available(
+        tx,
+        member,
+        session.selectedUnitId ?? null,
+      );
+      if (!unit)
+        throw new ForbiddenException({
+          code: 'UNIT_ACCESS_REQUIRED',
+          message: 'Selecione uma unidade autorizada.',
+        });
+      const unitId = unit.isDefault ? null : unit.id;
+      let expected: string | null = null;
+      if (expectedHeader !== undefined && expectedHeader !== 'main')
+        expected = uuid(expectedHeader);
+      if (expected === unit.id && unit.isDefault) expected = null;
+      if (expected !== unitId)
+        throw new ConflictException({
+          code: 'UNIT_CONTEXT_CHANGED',
+          message: 'A unidade selecionada mudou. Atualize antes de continuar.',
+        });
+      return {
+        companyId,
+        membershipId: member.id,
+        role: member.role,
+        restrictedCapabilities: member.restrictedCapabilities,
+        unitId,
+      };
     });
   }
   async context(identity: AuthIdentity, input: unknown = {}) {

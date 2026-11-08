@@ -25,17 +25,18 @@ export async function resourceIds(
   companyId: string,
   serviceId: string,
   itemId?: string,
+  unitId: string | null = null,
 ) {
   if (itemId) {
     const old = await db.bookingResourceReservation.findMany({
-      where: { companyId, itemId },
+      where: { companyId, itemId, resource: { unitId } },
       select: { resourceId: true },
     });
     if (old.length) return old.map((r) => r.resourceId);
   }
   return (
     await db.serviceResourceLink.findMany({
-      where: { companyId, serviceId },
+      where: { companyId, serviceId, resource: { unitId } },
       select: { resourceId: true },
     })
   ).map((r) => r.resourceId);
@@ -47,6 +48,7 @@ export async function resourceCalendar(
   start: Date,
   end: Date,
   excludeItems: string[] = [],
+  unitId: string | null = null,
 ) {
   if (!ids.length)
     return {
@@ -54,7 +56,7 @@ export async function resourceCalendar(
       intervals: [] as Array<{ startsAt: Date; endsAt: Date }>,
     };
   const resources = await db.sharedResource.count({
-    where: { companyId, id: { in: ids }, active: true },
+    where: { companyId, unitId, id: { in: ids }, active: true },
   });
   if (resources !== ids.length)
     return {
@@ -109,10 +111,17 @@ export async function resourceCalendar(
 export async function assertResources(
   db: ResourceDb,
   companyId: string,
-  item: { serviceId: string; startsAt: Date; endsAt: Date; id?: string },
+  item: {
+    serviceId: string;
+    startsAt: Date;
+    endsAt: Date;
+    id?: string;
+    unitId?: string | null;
+  },
   excludeItems: string[] = [],
+  unitId: string | null = item.unitId ?? null,
 ) {
-  const ids = await resourceIds(db, companyId, item.serviceId, item.id),
+  const ids = await resourceIds(db, companyId, item.serviceId, item.id, unitId),
     calendar = await resourceCalendar(
       db,
       companyId,
@@ -120,6 +129,7 @@ export async function assertResources(
       item.startsAt,
       item.endsAt,
       excludeItems,
+      unitId,
     );
   if (
     calendar.unavailable ||
@@ -136,6 +146,10 @@ export async function reserveResources(
   companyId: string,
   requestId: string,
 ) {
+  const request = await tx.bookingRequest.findFirstOrThrow({
+    where: { id: requestId, companyId },
+    select: { unitId: true },
+  });
   const items = await tx.bookingRequestItem.findMany({
     where: { companyId, requestId },
     select: {
@@ -146,7 +160,13 @@ export async function reserveResources(
   });
   for (const item of items) {
     if (item.resourceReservations.length) continue;
-    const ids = await resourceIds(tx, companyId, item.serviceId);
+    const ids = await resourceIds(
+      tx,
+      companyId,
+      item.serviceId,
+      undefined,
+      request.unitId,
+    );
     if (ids.length)
       await tx.bookingResourceReservation.createMany({
         data: ids.map((resourceId) => ({
@@ -167,7 +187,10 @@ export async function startResourceUse(
 ) {
   const line = await tx.posSaleLine.findFirstOrThrow({
     where: { id: lineId, companyId },
-    include: { service: { select: { durationMinutes: true } } },
+    include: {
+      service: { select: { durationMinutes: true } },
+      sale: { select: { unitId: true } },
+    },
   });
   if (!line.service) return;
   const ids = await resourceIds(
@@ -175,6 +198,7 @@ export async function startResourceUse(
     companyId,
     line.serviceId!,
     line.bookingItemId ?? undefined,
+    line.sale.unitId,
   );
   if (!ids.length) return;
   await resourceLock(tx, companyId);
@@ -189,6 +213,7 @@ export async function startResourceUse(
       startsAt,
       expectedEndsAt,
       line.bookingItemId ? [line.bookingItemId] : [],
+      line.sale.unitId,
     );
   if (
     calendar.unavailable ||

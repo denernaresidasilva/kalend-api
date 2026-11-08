@@ -1,3 +1,4 @@
+import { UnitsModule } from '../units/units.module.js';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { BillingModule } from '../billing/billing.module.js';
@@ -24,7 +25,7 @@ import {
   AutomationsController,
 } from './operations.controllers.js';
 @Module({
-  imports: [AuthModule, BillingModule],
+  imports: [AuthModule, BillingModule, UnitsModule],
   controllers: [
     InventoryController,
     GiftCardsController,

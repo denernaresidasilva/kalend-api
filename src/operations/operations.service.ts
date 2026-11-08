@@ -1,3 +1,4 @@
+import {unitScope,unitHashInput,assertUnitAccess,assertNewUnitOperation} from '../units/unit-domain.js';
 import {startResourceUse,finishResourceUse} from '../resources/resource-domain.js';
 import { assertCapabilities, type Capability } from '../auth/capabilities.js';
 import{consumeInventory}from'./inventory-domain.js';
@@ -17,7 +18,7 @@ import { confirmLoyalty, reverseLoyalty } from './loyalty-domain.js';
 import { saleEvent, scheduleFollowups } from './operational-messages.js';
 import { cashBalance, generateCommissions, reconcileCommissions } from './commission-domain.js';
 import { netReceived, terminalSale, totalSale } from './pos-domain.js';
-export type Operator = { companyId: string; userId: string; membershipId: string; role: string; requiredCapabilities?: Capability[] };
+export type Operator = { unitId?: string|null; companyId: string; userId: string; membershipId: string; role: string; requiredCapabilities?: Capability[] };
 type Tx = Prisma.TransactionClient;
 const managers = ['OWNER', 'ADMIN'];
 const cashiers = [...managers, 'RECEPTIONIST'];
@@ -35,20 +36,22 @@ export class OperationsService {
     if (!member) throw new ForbiddenException('Vínculo da operação não está mais ativo.');
     assertCapabilities(member, [...capabilities, ...(actor.requiredCapabilities ?? [])]);
     await this.entitlements.current(actor.companyId);
+    await assertUnitAccess(this.db, actor, member);
   }
   async change<T>(actor: Operator, allowed: string[], work: (tx: Tx) => Promise<T>) {
     this.role(actor, allowed);
     return withBillingConflictRetry(() => this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${actor.companyId}:operations`}, 0))::text`;
-      const member = await tx.membership.findFirst({ where: { id: actor.membershipId, companyId: actor.companyId, userId: actor.userId, role: actor.role as never, isActive: true, company: { isActive: true, administrativeStatus: 'ACTIVE' } } });
+      const member = await tx.membership.findFirst({ where: { id: actor.membershipId, companyId: actor.companyId, userId: actor.userId, role: actor.role as never, isActive: true, user:{isActive:true}, company: { isActive: true, administrativeStatus: 'ACTIVE' } } });
       if (!member) throw new ForbiddenException('Vínculo da operação não está mais ativo.');
       assertCapabilities(member,actor.requiredCapabilities??[]);
+      await assertUnitAccess(tx,actor,member);
       await this.entitlements.current(actor.companyId, tx);
       return work(tx);
     }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 }));
   }
   async sale(tx: Tx, actor: Operator, id: string) {
-    const sale = await tx.posSale.findFirst({ where: { id, companyId: actor.companyId }, include: saleInclude });
+    const sale = await tx.posSale.findFirst({ where: { id, companyId: actor.companyId, ...unitScope(actor) }, include: saleInclude });
     if (!sale) throw new NotFoundException('Comanda não encontrada.');
     return sale;
   }
@@ -62,13 +65,13 @@ export class OperationsService {
     const totals = totalSale(sale.lines, sale.discountCents);
     return tx.posSale.update({ where: { id: sale.id }, data: totals });
   }
-  private async openCash(tx: Tx, companyId: string) { const cash = await tx.posCashSession.findFirst({ where: { companyId, closedAt: null } }); if (!cash) throw new ConflictException('Abra o caixa antes de registrar recebimentos ou estornos.'); return cash; }
+  private async openCash(tx: Tx, actor: Operator) { const cash = await tx.posCashSession.findFirst({ where: { companyId:actor.companyId, ...unitScope(actor), closedAt: null } }); if (!cash) throw new ConflictException('Abra o caixa antes de registrar recebimentos ou estornos.'); return cash; }
   async board(actor: Operator) {
     await this.assertRead(actor, workers, ['pos']);
-    const sales = await this.db.posSale.findMany({ where: { companyId: actor.companyId, ...(actor.role === 'PROFESSIONAL' ? { lines: { some: { professional: { membershipId: actor.membershipId } } } } : {}) }, include: saleInclude, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 100 });
+    const sales = await this.db.posSale.findMany({ where: { companyId: actor.companyId, ...unitScope(actor), ...(actor.role === 'PROFESSIONAL' ? { lines: { some: { professional: { membershipId: actor.membershipId } } } } : {}) }, include: saleInclude, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 100 });
     if (actor.role === 'PROFESSIONAL') return { cash: null, sales: sales.map(s => ({ id: s.id, status: s.status, customer: s.customer ? { name: s.customer.name } : null, lines: s.lines.filter(l => l.professional?.membershipId === actor.membershipId).map(l => ({ id: l.id, name: l.name, quantity: l.quantity, startedAt: l.startedAt, completedAt: l.completedAt, voidedAt: l.voidedAt, serviceId: l.serviceId })) })) };
-    const cash = await this.db.posCashSession.findFirst({ where: { companyId: actor.companyId, closedAt: null } });
-    const closed = await this.db.posCashSession.findMany({ where: { companyId: actor.companyId, closedAt: { not: null } }, orderBy: { closedAt: 'desc' }, take: 20 });
+    const cash = await this.db.posCashSession.findFirst({ where: { companyId: actor.companyId, ...unitScope(actor), closedAt: null } });
+    const closed = await this.db.posCashSession.findMany({ where: { companyId: actor.companyId, ...unitScope(actor), closedAt: { not: null } }, orderBy: { closedAt: 'desc' }, take: 20 });
     return { cash, closed, sales: sales.map(s => ({ ...s, receivedCents: netReceived(s.payments, s.refunds) })) };
   }
   async catalog(actor: Operator) {
@@ -99,15 +102,15 @@ export class OperationsService {
   async cashOpen(actor: Operator, input: unknown) {
     const body = object(input, ['openingCents']); integer(body.openingCents, 'openingCents', 0, 100_000_000);
     return this.change(actor, cashiers, async tx => {
-      if (await tx.posCashSession.findFirst({ where: { companyId: actor.companyId, closedAt: null } })) throw new ConflictException('Já existe um caixa aberto.');
-      const cash = await tx.posCashSession.create({ data: { companyId: actor.companyId, openingCents: body.openingCents as number, openedById: actor.userId } });
+      if (await tx.posCashSession.findFirst({ where: { companyId: actor.companyId, ...unitScope(actor), closedAt: null } })) throw new ConflictException('Já existe um caixa aberto.');
+      const cash = await tx.posCashSession.create({ data: { companyId: actor.companyId, ...unitScope(actor), openingCents: body.openingCents as number, openedById: actor.userId } });
       await this.audit(tx, actor, 'CASH_OPENED', { cashSessionId: cash.id, openingCents: cash.openingCents }); return cash;
     });
   }
   async cashClose(actor: Operator, id: string, input: unknown) {
     const body = object(input, ['countedCents', 'note']); integer(body.countedCents, 'countedCents', 0, 1_000_000_000);
     return this.change(actor, cashiers, async tx => {
-      const cash = await tx.posCashSession.findFirst({ where: { id, companyId: actor.companyId } }); if (!cash) throw new NotFoundException('Caixa não encontrado.');
+      const cash = await tx.posCashSession.findFirst({ where: { id, companyId: actor.companyId, ...unitScope(actor) } }); if (!cash) throw new NotFoundException('Caixa não encontrado.');
       if (cash.closedAt) throw new ConflictException('O caixa já foi fechado.');
       const expectedCents = await cashBalance(tx, actor.companyId, cash);
       const differenceCents = (body.countedCents as number) - expectedCents;
@@ -121,15 +124,16 @@ export class OperationsService {
     const body = object(input, ['bookingRequestId', 'customerId', 'idempotencyKey']); const key = uuid(body.idempotencyKey);
     const bookingRequestId = body.bookingRequestId === undefined ? null : uuid(body.bookingRequestId);
     const customerId = body.customerId === undefined ? null : uuid(body.customerId);
-    const requestHash = createHash('sha256').update(JSON.stringify({ bookingRequestId, customerId })).digest('hex');
+    const requestHash = createHash('sha256').update(JSON.stringify(unitHashInput(actor,{ bookingRequestId, customerId }))).digest('hex');
     return this.change(actor, cashiers, async tx => {
       const old = await tx.posSale.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: key } } });
-      if (old) { if (old.requestHash !== requestHash) throw new ConflictException('Chave já usada para outra comanda.'); return this.sale(tx, actor, old.id); }
-      const booking = bookingRequestId ? await tx.bookingRequest.findFirst({ where: { id: bookingRequestId, companyId: actor.companyId, status: 'CONFIRMED' }, include: { items: true } }) : null;
+      if (old) { if (old.unitId !== (actor.unitId??null)) throw new ConflictException('Chave já utilizada em outra unidade.'); if (old.requestHash !== requestHash) throw new ConflictException('Chave já usada para outra comanda.'); return this.sale(tx, actor, old.id); }
+      const booking = bookingRequestId ? await tx.bookingRequest.findFirst({ where: { id: bookingRequestId, companyId: actor.companyId, ...unitScope(actor), status: 'CONFIRMED' }, include: { items: true } }) : null;
       if (bookingRequestId && !booking) throw new ConflictException('Agendamento confirmado não encontrado nesta empresa.');
       if (bookingRequestId) { const same = await tx.posSale.findFirst({ where: { companyId: actor.companyId, bookingRequestId } }); if (same) return this.sale(tx, actor, same.id); }
       if (customerId && !await tx.customerProfile.findFirst({ where: { id: customerId, companyId: actor.companyId } })) throw new NotFoundException('Cliente não encontrado.');
-      const sale = await tx.posSale.create({ data: { companyId: actor.companyId, bookingRequestId, customerId: booking?.customerId ?? customerId, idempotencyKey: key, requestHash, openedById: actor.userId } });
+      if(!bookingRequestId)await assertNewUnitOperation(tx,actor,this.entitlements);
+      const sale = await tx.posSale.create({ data: { companyId: actor.companyId, ...unitScope(actor), bookingRequestId, customerId: booking?.customerId ?? customerId, idempotencyKey: key, requestHash, openedById: actor.userId } });
       if (booking) await tx.posSaleLine.createMany({ data: booking.items.map(item => ({ companyId: actor.companyId, saleId: sale.id, bookingItemId: item.id, serviceId: item.serviceId, professionalId: item.professionalId, name: item.serviceName, unitPriceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents,clientSubscriptionId:item.clientSubscriptionId, quantity: 1 })) });
       await this.recalculate(tx, await this.sale(tx, actor, sale.id)); await this.audit(tx, actor, 'SALE_OPENED', { bookingRequestId }, sale.id); await this.notify(tx, actor.companyId, booking?.items.map(i => i.professionalId)); return this.sale(tx, actor, sale.id);
     });
@@ -155,7 +159,7 @@ export class OperationsService {
   async lineAction(actor: Operator, lineId: string, action: 'start' | 'complete' | 'void', input: unknown = {}) {
     const body = object(input, action === 'void' ? ['reason'] : []);
     return this.change(actor, action === 'void' ? cashiers : workers, async tx => {
-      const line = await tx.posSaleLine.findFirst({ where: { id: lineId, companyId: actor.companyId }, include: { professional: true } }); if (!line) throw new NotFoundException('Item não encontrado.');
+      const line = await tx.posSaleLine.findFirst({ where: { id: lineId, companyId: actor.companyId, sale:unitScope(actor) }, include: { professional: true } }); if (!line) throw new NotFoundException('Item não encontrado.');
       const sale = await this.sale(tx, actor, line.saleId); if (terminalSale(sale.status)) throw new ConflictException('Comanda encerrada.');
       if (actor.role === 'PROFESSIONAL' && line.professional?.membershipId !== actor.membershipId) throw new ForbiddenException('Este atendimento pertence a outro profissional.');
       if (line.voidedAt) throw new ConflictException('Item cancelado.');
@@ -198,11 +202,11 @@ export class OperationsService {
     if (body.method !== 'CASH' && !reference) throw new BadRequestException('Informe a referência do recebimento conferido.');
     return this.change(actor, cashiers, async tx => {
       const old = await tx.posReceipt.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: key } } });
-      if (old) { if (old.saleId !== id || old.amountCents !== body.amountCents || old.method !== body.method || old.reference !== reference) throw new ConflictException('Chave de recebimento já utilizada.'); return old; }
+      if (old) { await this.sale(tx,actor,old.saleId); if (old.saleId !== id || old.amountCents !== body.amountCents || old.method !== body.method || old.reference !== reference) throw new ConflictException('Chave de recebimento já utilizada.'); return old; }
       const sale = await this.sale(tx, actor, id); if (terminalSale(sale.status)) throw new ConflictException('Comanda encerrada.');
       if (!sale.lines.some(l => !l.voidedAt) || netReceived(sale.payments, sale.refunds) + (body.amountCents as number) > sale.totalCents) throw new ConflictException('Recebimento maior que o saldo da comanda.');
       if(sale.issuedGiftCard)assertGiftSource(sale,sale.issuedGiftCard.faceCents);
-      const cash = await this.openCash(tx, actor.companyId);
+      const cash = await this.openCash(tx, actor);
       const receipt = await tx.posReceipt.create({ data: { companyId: actor.companyId, saleId: id, cashSessionId: cash.id, idempotencyKey: key, amountCents: body.amountCents as number, method: body.method as PosPaymentMethod, reference, recordedById: actor.userId } });
       await saleEvent(tx, sale, 'OP_RECEIPT_RECORDED', receipt.id, {__factId:receipt.id});
       await this.audit(tx, actor, 'RECEIPT_RECORDED', { receiptId: receipt.id, amountCents: receipt.amountCents, method: receipt.method }, id); await this.notify(tx, actor.companyId); return receipt;
@@ -230,11 +234,11 @@ export class OperationsService {
   async refund(actor: Operator, receiptId: string, input: unknown) {
     const body = object(input, ['idempotencyKey', 'amountCents', 'reason', 'confirmed']); const key = uuid(body.idempotencyKey); integer(body.amountCents, 'amountCents', 1, 1_000_000_000); const reason = string(body.reason, 'reason', 1000); if (body.confirmed !== true) throw new BadRequestException('Confirme que a devolução foi conferida.');
     return this.change(actor, managers, async tx => {
-      const old = await tx.posRefund.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: key } } }); if (old) { if (old.receiptId !== receiptId || old.amountCents !== body.amountCents || old.reason !== reason) throw new ConflictException('Chave de estorno já utilizada.'); return old; }
-      const receipt = await tx.posReceipt.findFirst({ where: { id: receiptId, companyId: actor.companyId }, include: { refunds: true } }); if (!receipt) throw new NotFoundException('Recebimento não encontrado.');
+      const old = await tx.posRefund.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: key } } }); if (old) { await this.sale(tx,actor,old.saleId); if (old.receiptId !== receiptId || old.amountCents !== body.amountCents || old.reason !== reason) throw new ConflictException('Chave de estorno já utilizada.'); return old; }
+      const receipt = await tx.posReceipt.findFirst({ where: { id: receiptId, companyId: actor.companyId, sale:unitScope(actor) }, include: { refunds: true } }); if (!receipt) throw new NotFoundException('Recebimento não encontrado.');
       if (receipt.refunds.reduce((n, r) => n + r.amountCents, 0) + (body.amountCents as number) > receipt.amountCents) throw new ConflictException('Estorno maior que o valor recebido.');
       await assertGiftSourceRefund(tx,actor.companyId,receipt.saleId,body.amountCents as number);
-      const cash = await this.openCash(tx, actor.companyId);
+      const cash = await this.openCash(tx, actor);
       if (receipt.method === 'CASH') {
         if (await cashBalance(tx, actor.companyId, cash) < (body.amountCents as number)) throw new ConflictException('Saldo em dinheiro insuficiente neste caixa.');
       }

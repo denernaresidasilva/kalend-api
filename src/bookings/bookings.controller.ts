@@ -1,3 +1,4 @@
+import {UnitGuard} from '../units/unit.guard.js';
 import { Body, Controller, ForbiddenException, UnauthorizedException, Get, Header, Sse, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service.js';
 import { ACCESS_COOKIE } from '../auth/auth.config.js';
@@ -61,7 +62,7 @@ export class PublicBookingsController {
 }
 
 @Controller('booking')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard,UnitGuard)
 export class TenantBookingsController {
   constructor(
     @Inject(BookingsService) private readonly service: BookingsService,
@@ -105,25 +106,25 @@ export class TenantBookingsController {
   @Get('agenda')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST', 'PROFESSIONAL')
   agenda(@Req() req: AuthRequest, @Query('date') date: string) {
-    return this.service.agenda(req.tenant!.companyId, req.tenant!.role, req.tenant!.membershipId, date);
+    return this.service.agenda(req.tenant!.companyId, req.tenant!.role, req.tenant!.membershipId, date,req.tenant!.unitId??null);
   }
 
   @Get('requests')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST', 'PROFESSIONAL')
   requests(@Req() req: AuthRequest) {
-    return this.service.listRequests(req.tenant!.companyId, req.tenant!.role, req.tenant!.membershipId);
+    return this.service.listRequests(req.tenant!.companyId, req.tenant!.role, req.tenant!.membershipId,req.tenant!.unitId??null);
   }
 
   @Post('requests/:id/accept')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
   accept(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string) {
-    return this.service.decide(req.tenant!.companyId, id, 'CONFIRMED');
+    return this.service.decide(req.tenant!.companyId, id, 'CONFIRMED',req.tenant!.unitId??null);
   }
 
   @Post('requests/:id/reject')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
   reject(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string) {
-    return this.service.decide(req.tenant!.companyId, id, 'REJECTED');
+    return this.service.decide(req.tenant!.companyId, id, 'REJECTED',req.tenant!.unitId??null);
   }
 
   @Get('services')
@@ -153,7 +154,7 @@ export class TenantBookingsController {
   @Post('professionals/:id/availability')
   @TenantRoles('OWNER', 'ADMIN')
   availability(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
-    return this.service.setAvailability(req.tenant!.companyId, id, body);
+    return this.service.setAvailability(req.tenant!.companyId, id, body,req.tenant!.unitId??null);
   }
 
   @Post('services/:id/professionals')

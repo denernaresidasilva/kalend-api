@@ -1,4 +1,5 @@
-import {reportPeriod} from '../common/report-period.js';
+import { unitScope } from '../units/unit-domain.js';
+import { reportPeriod } from '../common/report-period.js';
 import { Prisma } from '@prisma/client';
 import {
   decodeReportCursor,
@@ -18,7 +19,7 @@ export class FinancialReportService {
   private async range(actor: Operator, query: Record<string, string>) {
     if (!['OWNER', 'ADMIN', 'ACCOUNTANT'].includes(actor.role))
       throw new ForbiddenException('Relatório financeiro não autorizado.');
-    return reportPeriod(this.db,actor.companyId,query);
+    return reportPeriod(this.db, actor.companyId, query);
   }
   async report(actor: Operator, query: Record<string, string> = {}) {
     const { company, from, to, start, end } = await this.range(actor, query);
@@ -26,7 +27,13 @@ export class FinancialReportService {
       async (tx) => {
         const where = {
           companyId: actor.companyId,
+          sale: unitScope(actor),
           createdAt: { gte: start, lt: end },
+        };
+        const payoutWhere = {
+          companyId: actor.companyId,
+          createdAt: { gte: start, lt: end },
+          commission: { sale: unitScope(actor) },
         };
         const [
           received,
@@ -50,7 +57,7 @@ export class FinancialReportService {
             _count: true,
           }),
           tx.posCommissionPayout.aggregate({
-            where,
+            where: payoutWhere,
             _sum: { amountCents: true },
             _count: true,
           }),
@@ -81,7 +88,7 @@ export class FinancialReportService {
             take: 200,
           }),
           tx.posCommissionPayout.findMany({
-            where,
+            where: payoutWhere,
             select: {
               id: true,
               commissionId: true,
@@ -96,6 +103,7 @@ export class FinancialReportService {
           tx.posCashSession.findMany({
             where: {
               companyId: actor.companyId,
+              ...unitScope(actor),
               openedAt: { gte: start, lt: end },
             },
             select: {
@@ -156,6 +164,7 @@ export class FinancialReportService {
     const previous = query.cursor
       ? decodeReportCursor(query.cursor, {
           companyId: actor.companyId,
+          unitId: actor.unitId ?? null,
           from,
           to,
         })
@@ -174,13 +183,13 @@ export class FinancialReportService {
       }>
     >`
     SELECT * FROM (
-     SELECT id,CASE WHEN method='GIFT_CARD' THEN 'resgate_cartao_presente' ELSE 'recebimento' END AS kind,"createdAt" AS at,"amountCents",reference FROM "PosReceipt" WHERE "companyId"=${actor.companyId}::uuid
+     SELECT id,CASE WHEN method='GIFT_CARD' THEN 'resgate_cartao_presente' ELSE 'recebimento' END AS kind,"createdAt" AS at,"amountCents",reference FROM "PosReceipt" p WHERE p."companyId"=${actor.companyId}::uuid AND EXISTS(SELECT 1 FROM "PosSale" s WHERE s.id=p."saleId" AND s."companyId"=p."companyId" AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid)
      UNION ALL
-     SELECT r.id,CASE WHEN p.method='GIFT_CARD' THEN 'saldo_cartao_restaurado' ELSE 'estorno' END AS kind,r."createdAt" AS at,r."amountCents",r.reason AS reference FROM "PosRefund" r JOIN "PosReceipt" p ON p.id=r."receiptId" AND p."companyId"=r."companyId" WHERE r."companyId"=${actor.companyId}::uuid
+     SELECT r.id,CASE WHEN p.method='GIFT_CARD' THEN 'saldo_cartao_restaurado' ELSE 'estorno' END AS kind,r."createdAt" AS at,r."amountCents",r.reason AS reference FROM "PosRefund" r JOIN "PosReceipt" p ON p.id=r."receiptId" AND p."companyId"=r."companyId" WHERE r."companyId"=${actor.companyId}::uuid AND EXISTS(SELECT 1 FROM "PosSale" s WHERE s.id=r."saleId" AND s."companyId"=r."companyId" AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid)
      UNION ALL
-     SELECT id,'comissao_paga' AS kind,"createdAt" AS at,"amountCents",reference FROM "PosCommissionPayout" WHERE "companyId"=${actor.companyId}::uuid
+     SELECT id,'comissao_paga' AS kind,"createdAt" AS at,"amountCents",reference FROM "PosCommissionPayout" p WHERE p."companyId"=${actor.companyId}::uuid AND EXISTS(SELECT 1 FROM "PosCommission" c JOIN "PosSale" s ON s.id=c."saleId" AND s."companyId"=c."companyId" WHERE c.id=p."commissionId" AND c."companyId"=p."companyId" AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid)
      UNION ALL
-     SELECT id,CASE WHEN "amountCents">0 THEN 'despesa_paga' ELSE 'despesa_devolvida' END AS kind,"paidAt" AS at,abs("amountCents") AS "amountCents",reference FROM "BusinessExpense" WHERE "companyId"=${actor.companyId}::uuid AND "createdAt"<=${new Date(asOf)}::timestamp
+     SELECT id,CASE WHEN "amountCents">0 THEN 'despesa_paga' ELSE 'despesa_devolvida' END AS kind,"paidAt" AS at,abs("amountCents") AS "amountCents",reference FROM "BusinessExpense" WHERE "companyId"=${actor.companyId}::uuid AND "unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid AND "createdAt"<=${new Date(asOf)}::timestamp
     ) e WHERE e.at>=${start}::timestamp AND e.at<${end}::timestamp AND e.at<=${new Date(asOf)}::timestamp ${cursor}
     ORDER BY e.at,e.kind,e.id LIMIT 201`;
     const hasMore = rows.length > 200,
@@ -194,6 +203,7 @@ export class FinancialReportService {
         hasMore && last
           ? encodeReportCursor({
               companyId: actor.companyId,
+              unitId: actor.unitId ?? null,
               from,
               to,
               asOf,

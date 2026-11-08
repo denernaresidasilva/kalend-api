@@ -1,3 +1,5 @@
+import { UnitsModule } from '../units/units.module.js';
+import { UnitGuard } from '../units/unit.guard.js';
 import {
   Body,
   Controller,
@@ -18,7 +20,7 @@ import { operator } from '../operations/operations.controllers.js';
 import type { AuthRequest } from '../auth/auth.types.js';
 import { ResourcesService } from './resources.service.js';
 @Controller('resources')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 @TenantRoles('OWNER', 'ADMIN')
 export class ResourcesController {
   constructor(
@@ -59,7 +61,7 @@ export class ResourcesController {
   }
 }
 @Module({
-  imports: [BillingModule, OperationsModule],
+  imports: [BillingModule, OperationsModule, UnitsModule],
   controllers: [ResourcesController],
   providers: [ResourcesService],
 })

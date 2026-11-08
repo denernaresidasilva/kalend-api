@@ -1,3 +1,4 @@
+import { unitScope, unitHashInput } from '../units/unit-domain.js';
 import { hasControlCharacters } from '../common/control-text.js';
 import {
   BadRequestException,
@@ -46,12 +47,16 @@ export class ExpenseService {
   ) {}
   private async cash(
     tx: Prisma.TransactionClient,
-    companyId: string,
+    actor: Operator,
     method: string,
   ) {
     if (method !== 'CASH') return null;
     const cash = await tx.posCashSession.findFirst({
-      where: { companyId, closedAt: null },
+      where: {
+        companyId: actor.companyId,
+        ...unitScope(actor),
+        closedAt: null,
+      },
     });
     if (!cash)
       throw new ConflictException(
@@ -105,15 +110,17 @@ export class ExpenseService {
       throw new BadRequestException(
         'Informe a data e a referência do pagamento conferido.',
       );
-    const requestHash = hash({
-      amountCents: d.amountCents,
-      category,
-      description,
-      method,
-      incurredOn,
-      paidOn,
-      reference,
-    });
+    const requestHash = hash(
+      unitHashInput(actor, {
+        amountCents: d.amountCents,
+        category,
+        description,
+        method,
+        incurredOn,
+        paidOn,
+        reference,
+      }),
+    );
     return this.ops.change(
       {
         ...actor,
@@ -135,7 +142,10 @@ export class ExpenseService {
           },
         });
         if (old) {
-          if (old.requestHash !== requestHash)
+          if (
+            old.unitId !== (actor.unitId ?? null) ||
+            old.requestHash !== requestHash
+          )
             throw new ConflictException('Chave já usada para outra despesa.');
           return old;
         }
@@ -156,7 +166,7 @@ export class ExpenseService {
           throw new BadRequestException(
             'Não registre pagamento futuro como confirmado.',
           );
-        const cashSessionId = await this.cash(tx, actor.companyId, method),
+        const cashSessionId = await this.cash(tx, actor, method),
           paidAt =
             method === 'CASH'
               ? new Date()
@@ -174,6 +184,7 @@ export class ExpenseService {
         const expense = await tx.businessExpense.create({
           data: {
             companyId: actor.companyId,
+            ...unitScope(actor),
             idempotencyKey,
             requestHash,
             amountCents: d.amountCents as number,
@@ -218,7 +229,9 @@ export class ExpenseService {
       throw new BadRequestException(
         'Confira a devolução antes de reverter a despesa.',
       );
-    const requestHash = hash({ reverseOfId: id, reason, reference });
+    const requestHash = hash(
+      unitHashInput(actor, { reverseOfId: id, reason, reference }),
+    );
     return this.ops.change(
       { ...actor, requiredCapabilities: ['reports', 'expenses', 'refunds'] },
       ['OWNER', 'ADMIN'],
@@ -233,12 +246,15 @@ export class ExpenseService {
           },
         });
         if (old) {
-          if (old.requestHash !== requestHash)
+          if (
+            old.unitId !== (actor.unitId ?? null) ||
+            old.requestHash !== requestHash
+          )
             throw new ConflictException('Chave já usada para outra devolução.');
           return old;
         }
         const source = await tx.businessExpense.findFirst({
-          where: { id, companyId: actor.companyId },
+          where: { id, companyId: actor.companyId, ...unitScope(actor) },
           include: { reversedBy: true },
         });
         if (!source) throw new NotFoundException('Despesa não encontrada.');
@@ -254,14 +270,11 @@ export class ExpenseService {
           });
           assertCapabilities(member, ['cash_manage']);
         }
-        const cashSessionId = await this.cash(
-            tx,
-            actor.companyId,
-            source.method,
-          ),
+        const cashSessionId = await this.cash(tx, actor, source.method),
           row = await tx.businessExpense.create({
             data: {
               companyId: actor.companyId,
+              ...unitScope(actor),
               idempotencyKey,
               requestHash,
               amountCents: -source.amountCents,

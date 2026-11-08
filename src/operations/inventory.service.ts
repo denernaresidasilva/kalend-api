@@ -1,3 +1,4 @@
+import { unitScope, unitHashInput } from '../units/unit-domain.js';
 import {
   BadRequestException,
   ConflictException,
@@ -243,14 +244,17 @@ export class InventoryService {
     if (b.unitCostCents !== undefined)
       integer(b.unitCostCents, 'unitCostCents', 0, 100000000);
     return this.write(actor, async (tx) => {
-      const requestHash = hash(b),
+      const requestHash = hash(unitHashInput(actor, b)),
         previous = await tx.posInventoryOperation.findUnique({
           where: {
             companyId_sourceKey: { companyId: actor.companyId, sourceKey: key },
           },
         });
       if (previous) {
-        if (previous.requestHash !== requestHash)
+        if (
+          previous.unitId !== (actor.unitId ?? null) ||
+          previous.requestHash !== requestHash
+        )
           throw new ConflictException('Chave já utilizada.');
         return { id: previous.id };
       }
@@ -263,15 +267,22 @@ export class InventoryService {
       });
       if (!product)
         throw new NotFoundException('Produto controlado não encontrado.');
+      const stock = await tx.posInventoryLot.aggregate({
+        where: { companyId: actor.companyId, productId, ...unitScope(actor) },
+        _sum: { quantityMilli: true },
+      });
+      const unitStock = stock._sum.quantityMilli ?? 0;
       const quantity =
         b.type === 'INVENTORY'
-          ? (b.countedMilli as number) - product.stockMilli
+          ? (b.countedMilli as number) - unitStock
           : (['ENTRY', 'ADJUST_IN'].includes(String(b.type)) ? 1 : -1) *
             (b.quantityMilli as number);
-      if(product.stockMilli+quantity>1000000000)throw new ConflictException('Limite de saldo do produto atingido.');
+      if (product.stockMilli + quantity > 1000000000)
+        throw new ConflictException('Limite de saldo do produto atingido.');
       const op = await tx.posInventoryOperation.create({
         data: {
           companyId: actor.companyId,
+          ...unitScope(actor),
           sourceKey: key,
           requestHash,
           type: String(b.type),
@@ -314,6 +325,7 @@ export class InventoryService {
           lot = await tx.posInventoryLot.create({
             data: {
               companyId: actor.companyId,
+              ...unitScope(actor),
               productId,
               supplierId,
               code: b.lotCode
@@ -340,6 +352,7 @@ export class InventoryService {
       } else if (quantity < 0)
         await takeInventory(tx, {
           companyId: actor.companyId,
+          ...unitScope(actor),
           productId,
           quantityMilli: -quantity,
           operationId: op.id,
@@ -357,19 +370,27 @@ export class InventoryService {
       reason = string(b.reason, 'reason', 1000);
     integer(b.quantityMilli, 'quantityMilli', 1, 1000000000);
     return this.write(actor, async (tx) => {
-      const requestHash = hash({ id, ...b }),
+      const requestHash = hash(unitHashInput(actor, { id, ...b })),
         old = await tx.posInventoryOperation.findUnique({
           where: {
             companyId_sourceKey: { companyId: actor.companyId, sourceKey: key },
           },
         });
       if (old) {
-        if (old.requestHash !== requestHash)
+        if (
+          old.unitId !== (actor.unitId ?? null) ||
+          old.requestHash !== requestHash
+        )
           throw new ConflictException('Chave já utilizada.');
         return { id: old.id };
       }
       const original = await tx.posInventoryMovement.findFirst({
-        where: { id, companyId: actor.companyId, quantityMilli: { lt: 0 } },
+        where: {
+          id,
+          companyId: actor.companyId,
+          lot: unitScope(actor),
+          quantityMilli: { lt: 0 },
+        },
         include: { lot: true, returns: true },
       });
       if (
@@ -381,10 +402,22 @@ export class InventoryService {
         throw new ConflictException(
           'Devolução física maior que a saída disponível.',
         );
-      if(!await tx.posProduct.findFirst({where:{id:original.lot.productId,companyId:actor.companyId,stockManaged:true}}))throw new ConflictException('Reative o controle de estoque antes da devolução física.');
+      if (
+        !(await tx.posProduct.findFirst({
+          where: {
+            id: original.lot.productId,
+            companyId: actor.companyId,
+            stockManaged: true,
+          },
+        }))
+      )
+        throw new ConflictException(
+          'Reative o controle de estoque antes da devolução física.',
+        );
       const op = await tx.posInventoryOperation.create({
         data: {
           companyId: actor.companyId,
+          ...unitScope(actor),
           sourceKey: key,
           requestHash,
           type: 'RETURN',
@@ -422,6 +455,7 @@ export class InventoryService {
     const sub = await this.entitlements.current(actor.companyId);
     return this.db.$transaction(
       async (tx) => {
+        await this.ops.assertRead(actor, readers, ['inventory']);
         const products = await tx.posProduct.findMany({
             where: {
               companyId: actor.companyId,
@@ -433,7 +467,11 @@ export class InventoryService {
             take: 500,
           }),
           lots = await tx.posInventoryLot.findMany({
-            where: { companyId: actor.companyId, quantityMilli: { gt: 0 } },
+            where: {
+              companyId: actor.companyId,
+              ...unitScope(actor),
+              quantityMilli: { gt: 0 },
+            },
             include: {
               product: { select: { name: true, unit: true } },
               supplier: { select: { name: true } },
@@ -445,7 +483,7 @@ export class InventoryService {
             take: 500,
           }),
           movements = await tx.posInventoryMovement.findMany({
-            where: { companyId: actor.companyId },
+            where: { companyId: actor.companyId, lot: unitScope(actor) },
             include: {
               operation: {
                 select: { type: true, reason: true, createdAt: true },
@@ -470,13 +508,13 @@ export class InventoryService {
             low: number;
             expiring: number;
           }>
-        >`SELECT (SELECT count(*)::int FROM "PosProduct" WHERE "companyId"=${actor.companyId}::uuid AND "stockManaged") AS "totalProducts",COALESCE(sum("quantityMilli"),0)::text AS "stockMilli",COALESCE(sum("quantityMilli"::bigint*"unitCostCents"),0)::text AS "costMilliCents",(SELECT count(*)::int FROM "PosProduct" WHERE "companyId"=${actor.companyId}::uuid AND "stockManaged" AND COALESCE((SELECT sum(l."quantityMilli") FROM "PosInventoryLot" l WHERE l."productId"="PosProduct".id AND l."companyId"="PosProduct"."companyId" AND (l."expiresAt" IS NULL OR l."expiresAt">CURRENT_TIMESTAMP)),0)<="minimumMilli") AS low,count(*) FILTER(WHERE "quantityMilli">0 AND "expiresAt"<=CURRENT_TIMESTAMP+INTERVAL '30 days')::int AS expiring FROM "PosInventoryLot" WHERE "companyId"=${actor.companyId}::uuid`;
+        >`SELECT (SELECT count(*)::int FROM "PosProduct" WHERE "companyId"=${actor.companyId}::uuid AND "stockManaged") AS "totalProducts",COALESCE(sum("quantityMilli"),0)::text AS "stockMilli",COALESCE(sum("quantityMilli"::bigint*"unitCostCents"),0)::text AS "costMilliCents",(SELECT count(*)::int FROM "PosProduct" WHERE "companyId"=${actor.companyId}::uuid AND "stockManaged" AND COALESCE((SELECT sum(l."quantityMilli") FROM "PosInventoryLot" l WHERE l."productId"="PosProduct".id AND l."companyId"="PosProduct"."companyId" AND l."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid AND (l."expiresAt" IS NULL OR l."expiresAt">CURRENT_TIMESTAMP)),0)<="minimumMilli") AS low,count(*) FILTER(WHERE "quantityMilli">0 AND "expiresAt"<=CURRENT_TIMESTAMP+INTERVAL '30 days')::int AS expiring FROM "PosInventoryLot" WHERE "companyId"=${actor.companyId}::uuid AND "unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid`;
         const valid = await tx.$queryRaw<
           Array<{ productId: string; validMilli: string }>
-        >`SELECT "productId",COALESCE(sum("quantityMilli") FILTER(WHERE "expiresAt" IS NULL OR "expiresAt">CURRENT_TIMESTAMP),0)::text AS "validMilli" FROM "PosInventoryLot" WHERE "companyId"=${actor.companyId}::uuid GROUP BY "productId"`;
+        >`SELECT "productId",COALESCE(sum("quantityMilli") FILTER(WHERE "expiresAt" IS NULL OR "expiresAt">CURRENT_TIMESTAMP),0)::text AS "validMilli" FROM "PosInventoryLot" WHERE "companyId"=${actor.companyId}::uuid AND "unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid GROUP BY "productId"`;
         const serviceCosts = await tx.$queryRaw<
           Array<{ serviceId: string; name: string; costMilliCents: string }>
-        >`SELECT l."serviceId",s.name,(-sum(m."costMilliCents"))::text AS "costMilliCents" FROM "PosInventoryMovement" m JOIN "PosSaleLine" l ON l.id=m."lineId" AND l."companyId"=m."companyId" JOIN "Service" s ON s.id=l."serviceId" AND s."companyId"=m."companyId" WHERE m."companyId"=${actor.companyId}::uuid GROUP BY l."serviceId",s.name ORDER BY sum(m."costMilliCents") LIMIT 100`;
+        >`SELECT l."serviceId",s.name,(-sum(m."costMilliCents"))::text AS "costMilliCents" FROM "PosInventoryMovement" m JOIN "PosSaleLine" l ON l.id=m."lineId" AND l."companyId"=m."companyId" JOIN "Service" s ON s.id=l."serviceId" AND s."companyId"=m."companyId" JOIN "PosSale" sale ON sale.id=l."saleId" AND sale."companyId"=l."companyId" WHERE m."companyId"=${actor.companyId}::uuid AND sale."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid GROUP BY l."serviceId",s.name ORDER BY sum(m."costMilliCents") LIMIT 100`;
         const topSold = await tx.$queryRaw<
           Array<{
             productId: string;
@@ -484,10 +522,15 @@ export class InventoryService {
             unit: string;
             quantityMilli: string;
           }>
-        >`SELECT l."productId",p.name,p.unit,(-sum(m."quantityMilli"))::text AS "quantityMilli" FROM "PosInventoryMovement" m JOIN "PosSaleLine" l ON l.id=m."lineId" AND l."companyId"=m."companyId" JOIN "PosProduct" p ON p.id=l."productId" AND p."companyId"=m."companyId" WHERE m."companyId"=${actor.companyId}::uuid GROUP BY l."productId",p.name,p.unit ORDER BY sum(m."quantityMilli") LIMIT 20`;
+        >`SELECT l."productId",p.name,p.unit,(-sum(m."quantityMilli"))::text AS "quantityMilli" FROM "PosInventoryMovement" m JOIN "PosSaleLine" l ON l.id=m."lineId" AND l."companyId"=m."companyId" JOIN "PosProduct" p ON p.id=l."productId" AND p."companyId"=m."companyId" JOIN "PosSale" sale ON sale.id=l."saleId" AND sale."companyId"=l."companyId" WHERE m."companyId"=${actor.companyId}::uuid AND sale."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid GROUP BY l."productId",p.name,p.unit ORDER BY sum(m."quantityMilli") LIMIT 20`;
         const dormant = await tx.$queryRaw<
           Array<{ id: string; name: string; unit: string; stockMilli: number }>
-        >`SELECT p.id,p.name,p.unit,p."stockMilli" FROM "PosProduct" p WHERE p."companyId"=${actor.companyId}::uuid AND p."stockManaged" AND p."stockMilli">0 AND NOT EXISTS(SELECT 1 FROM "PosInventoryMovement" m JOIN "PosInventoryLot" lot ON lot.id=m."lotId" AND lot."companyId"=m."companyId" WHERE lot."productId"=p.id AND m."companyId"=p."companyId" AND m."quantityMilli"<0 AND m."lineId" IS NOT NULL AND m."createdAt">CURRENT_TIMESTAMP-INTERVAL '30 days') ORDER BY p.name LIMIT 100`;
+        >`SELECT p.id,p.name,p.unit,COALESCE((SELECT sum(lot."quantityMilli")::int FROM "PosInventoryLot" lot WHERE lot."productId"=p.id AND lot."companyId"=p."companyId" AND lot."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid),0) AS "stockMilli" FROM "PosProduct" p WHERE p."companyId"=${actor.companyId}::uuid AND p."stockManaged" AND EXISTS(SELECT 1 FROM "PosInventoryLot" ownlot WHERE ownlot."productId"=p.id AND ownlot."companyId"=p."companyId" AND ownlot."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid AND ownlot."quantityMilli">0) AND NOT EXISTS(SELECT 1 FROM "PosInventoryMovement" m JOIN "PosInventoryLot" lot ON lot.id=m."lotId" AND lot."companyId"=m."companyId" WHERE lot."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid AND lot."productId"=p.id AND m."companyId"=p."companyId" AND m."quantityMilli"<0 AND m."lineId" IS NOT NULL AND m."createdAt">CURRENT_TIMESTAMP-INTERVAL '30 days') ORDER BY p.name LIMIT 100`;
+        const stockByUnit = await tx.posInventoryLot.groupBy({
+          by: ['productId'],
+          where: { companyId: actor.companyId, ...unitScope(actor) },
+          _sum: { quantityMilli: true },
+        });
         const recipes = await tx.posServiceMaterial.findMany({
           where: { companyId: actor.companyId },
           include: {
@@ -497,7 +540,12 @@ export class InventoryService {
           take: 1000,
         });
         return {
-          timezone:(await tx.company.findUniqueOrThrow({where:{id:actor.companyId},select:{timezone:true}})).timezone,
+          timezone: (
+            await tx.company.findUniqueOrThrow({
+              where: { id: actor.companyId },
+              select: { timezone: true },
+            })
+          ).timezone,
           entitled: sub.plan.features.some(
             (f) => f.code === 'inventory' && f.enabled,
           ),
@@ -505,6 +553,9 @@ export class InventoryService {
           summary,
           products: products.map((p) => ({
             ...p,
+            stockMilli:
+              stockByUnit.find((s) => s.productId === p.id)?._sum
+                .quantityMilli ?? 0,
             validMilli: Number(
               valid.find((v) => v.productId === p.id)?.validMilli ?? 0,
             ),

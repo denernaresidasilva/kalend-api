@@ -1,3 +1,14 @@
+import { BookingsService } from '../src/bookings/bookings.service.js';
+import { ResourcesService } from '../src/resources/resources.service.js';
+import { IntelligenceService } from '../src/intelligence/intelligence.service.js';
+import { ExpenseService } from '../src/intelligence/expense.service.js';
+import { FinancialReportService } from '../src/operations/financial-report.service.js';
+import {
+  encodeReportCursor,
+  decodeReportCursor,
+} from '../src/common/report-cursor.js';
+import { InventoryService } from '../src/operations/inventory.service.js';
+import { OperationsService } from '../src/operations/operations.service.js';
 import { UnitSessionService } from '../src/units/unit-session.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
 import { credentialHash } from '../src/auth/auth.tokens.js';
@@ -584,4 +595,922 @@ test('unit selection races company switch without crossing unit identity or rest
   });
   expect(session.selectedCompanyId).toBe(b.company.id);
   expect(session.selectedUnitId).toBeNull();
+});
+
+// Storage-only fixtures below exercise cross-unit constraints. The additional
+// unit stays DRAFT and cannot be selected/activated through the application.
+async function parentScopeFixture() {
+  const companyId = a.company.id,
+    main = await db.businessUnit.findFirstOrThrow({
+      where: { companyId, isDefault: true },
+    }),
+    draft = await units.createDraft(a.actor, {
+      id: randomUUID(),
+      name: 'Escopo schema QA',
+      slug: 'schema-qa',
+    });
+  const product = await db.posProduct.create({
+      data: { companyId, name: 'Produto schema QA', priceCents: 100 },
+    }),
+    sale = await db.posSale.create({
+      data: {
+        companyId,
+        unitId: main.id,
+        idempotencyKey: randomUUID(),
+        requestHash: '0'.repeat(64),
+        openedById: a.actor.userId,
+        subtotalCents: 100,
+        totalCents: 100,
+      },
+    }),
+    line = await db.posSaleLine.create({
+      data: {
+        companyId,
+        saleId: sale.id,
+        productId: product.id,
+        name: product.name,
+        unitPriceCents: 100,
+        quantity: 1,
+      },
+    }),
+    cash = await db.posCashSession.create({
+      data: {
+        companyId,
+        unitId: main.id,
+        openingCents: 0,
+        openedById: a.actor.userId,
+      },
+    }),
+    otherCash = await db.posCashSession.create({
+      data: {
+        companyId,
+        unitId: draft.id,
+        openingCents: 0,
+        openedById: a.actor.userId,
+      },
+    });
+  return { companyId, main, draft, product, sale, line, cash, otherCash };
+}
+test('parent unit is canonical and immutable; receipt and expense cannot use another unit cash drawer', async () => {
+  const f = await parentScopeFixture();
+  expect(f.sale.unitId).toBeNull();
+  expect(f.cash.unitId).toBeNull();
+  await expect(
+    db.posCashSession.create({
+      data: {
+        companyId: f.companyId,
+        unitId: f.main.id,
+        openingCents: 0,
+        openedById: a.actor.userId,
+      },
+    }),
+  ).rejects.toThrow();
+  await expect(
+    db.posCashSession.update({
+      where: { id: f.cash.id },
+      data: { unitId: f.draft.id },
+    }),
+  ).rejects.toThrow('Immutable operational unit');
+  await expect(
+    db.posSale.update({
+      where: { id: f.sale.id },
+      data: { unitId: f.draft.id },
+    }),
+  ).rejects.toThrow('Immutable operational unit');
+  const receipt = {
+    companyId: f.companyId,
+    saleId: f.sale.id,
+    idempotencyKey: randomUUID(),
+    amountCents: 100,
+    method: 'CASH' as const,
+    recordedById: a.actor.userId,
+  };
+  await expect(
+    db.posReceipt.create({
+      data: { ...receipt, cashSessionId: f.otherCash.id },
+    }),
+  ).rejects.toThrow('Sale and cash unit mismatch');
+  await db.posReceipt.create({
+    data: { ...receipt, cashSessionId: f.cash.id },
+  });
+  const expense = {
+    companyId: f.companyId,
+    idempotencyKey: randomUUID(),
+    requestHash: '0'.repeat(64),
+    amountCents: 100,
+    category: 'OTHER',
+    description: 'Despesa fictícia schema',
+    method: 'CASH' as const,
+    incurredOn: new Date(),
+    paidAt: new Date(),
+    actorId: a.actor.userId,
+  };
+  await expect(
+    db.businessExpense.create({
+      data: { ...expense, cashSessionId: f.otherCash.id },
+    }),
+  ).rejects.toThrow('Expense and cash unit mismatch');
+  await db.businessExpense.create({
+    data: { ...expense, cashSessionId: f.cash.id },
+  });
+  const foreign = await db.businessUnit.findFirstOrThrow({
+    where: { companyId: b.company.id, isDefault: true },
+  });
+  await expect(
+    db.posSale.create({
+      data: {
+        companyId: f.companyId,
+        unitId: foreign.id,
+        idempotencyKey: randomUUID(),
+        requestHash: '0'.repeat(64),
+        openedById: a.actor.userId,
+      },
+    }),
+  ).rejects.toThrow();
+  await expect(
+    unitSession.select(await identity(a.actor), {
+      companyId: f.companyId,
+      unitId: f.draft.id,
+    }),
+  ).rejects.toThrow();
+  expect(await financialSnapshot()).toBe(legacyBefore);
+});
+test('inventory operations cannot reference lots or service lines from another unit', async () => {
+  const f = await parentScopeFixture(),
+    lot = await db.posInventoryLot.create({
+      data: {
+        companyId: f.companyId,
+        unitId: f.main.id,
+        productId: f.product.id,
+        code: 'Lote schema QA',
+        quantityMilli: 1000,
+        unitCostCents: 100,
+      },
+    }),
+    mainOp = await db.posInventoryOperation.create({
+      data: {
+        companyId: f.companyId,
+        unitId: f.main.id,
+        sourceKey: randomUUID(),
+        requestHash: '0'.repeat(64),
+        type: 'RECEIPT',
+        actorId: a.actor.userId,
+        reason: 'Fixture schema QA',
+      },
+    }),
+    otherOp = await db.posInventoryOperation.create({
+      data: {
+        companyId: f.companyId,
+        unitId: f.draft.id,
+        sourceKey: randomUUID(),
+        requestHash: '0'.repeat(64),
+        type: 'RECEIPT',
+        actorId: a.actor.userId,
+        reason: 'Fixture schema QA',
+      },
+    });
+  expect(lot.unitId).toBeNull();
+  const movement = {
+    companyId: f.companyId,
+    lotId: lot.id,
+    quantityMilli: 1000,
+    costMilliCents: 100000n,
+  };
+  await expect(
+    db.posInventoryMovement.create({
+      data: { ...movement, operationId: otherOp.id },
+    }),
+  ).rejects.toThrow('Inventory operation and lot unit mismatch');
+  await db.posInventoryMovement.create({
+    data: { ...movement, operationId: mainOp.id },
+  });
+  const otherSale = await db.posSale.create({
+      data: {
+        companyId: f.companyId,
+        unitId: f.draft.id,
+        idempotencyKey: randomUUID(),
+        requestHash: '0'.repeat(64),
+        openedById: a.actor.userId,
+      },
+    }),
+    otherLine = await db.posSaleLine.create({
+      data: {
+        companyId: f.companyId,
+        saleId: otherSale.id,
+        productId: f.product.id,
+        name: 'Linha schema QA',
+        unitPriceCents: 100,
+        quantity: 1,
+      },
+    });
+  await expect(
+    db.posInventoryMovement.create({
+      data: { ...movement, operationId: mainOp.id, lineId: otherLine.id },
+    }),
+  ).rejects.toThrow('Inventory consumption and sale unit mismatch');
+  await expect(
+    db.posInventoryLot.update({
+      where: { id: lot.id },
+      data: { unitId: f.draft.id },
+    }),
+  ).rejects.toThrow('Immutable operational unit');
+  expect(await financialSnapshot()).toBe(legacyBefore);
+});
+test('resource reservations and physical use cannot attach a room from a different unit', async () => {
+  const f = await parentScopeFixture(),
+    resource = await db.sharedResource.create({
+      data: {
+        companyId: f.companyId,
+        unitId: f.draft.id,
+        name: 'Sala schema QA',
+        kind: 'ROOM',
+      },
+    }),
+    profile = await db.professionalProfile.create({
+      data: {
+        companyId: f.companyId,
+        membershipId: a.actor.membershipId,
+        displayName: 'Profissional schema QA',
+      },
+    }),
+    service = await db.service.create({
+      data: {
+        companyId: f.companyId,
+        name: 'Serviço schema QA',
+        durationMinutes: 30,
+        priceCents: 100,
+      },
+    }),
+    customer = await db.customerProfile.create({
+      data: { companyId: f.companyId, name: 'Cliente schema QA' },
+    }),
+    start = new Date(Date.now() + 86400000),
+    end = new Date(start.getTime() + 1800000);
+  const request = await db.bookingRequest.create({
+    data: {
+      companyId: f.companyId,
+      unitId: f.main.id,
+      customerId: customer.id,
+      status: 'CONFIRMED',
+      idempotencyKey: randomUUID(),
+      holdExpiresAt: end,
+      termsVersion: 'qa',
+      privacyVersion: 'qa',
+      items: {
+        create: {
+          serviceId: service.id,
+          professionalId: profile.id,
+          serviceName: service.name,
+          priceCents: 100,
+          durationMinutes: 30,
+          startsAt: start,
+          endsAt: end,
+        },
+      },
+    },
+    include: { items: true },
+  });
+  await expect(
+    db.bookingResourceReservation.create({
+      data: {
+        companyId: f.companyId,
+        itemId: request.items[0].id,
+        resourceId: resource.id,
+      },
+    }),
+  ).rejects.toThrow('Booking and resource unit mismatch');
+  await expect(
+    db.resourceUse.create({
+      data: {
+        companyId: f.companyId,
+        lineId: f.line.id,
+        resourceId: resource.id,
+        startsAt: new Date(),
+        expectedEndsAt: end,
+      },
+    }),
+  ).rejects.toThrow('Physical use and resource unit mismatch');
+  await expect(
+    db.posSale.create({
+      data: {
+        companyId: f.companyId,
+        unitId: f.draft.id,
+        bookingRequestId: request.id,
+        idempotencyKey: randomUUID(),
+        requestHash: '0'.repeat(64),
+        openedById: a.actor.userId,
+      },
+    }),
+  ).rejects.toThrow('Sale and booking unit mismatch');
+  expect(await financialSnapshot()).toBe(legacyBefore);
+});
+
+test('main PDV does not read or mutate stored draft-unit rows, even through idempotent receipt or refund keys', async () => {
+  const f = await parentScopeFixture(),
+    ops = new OperationsService(db as never, rights),
+    otherSale = await db.posSale.create({
+      data: {
+        companyId: f.companyId,
+        unitId: f.draft.id,
+        idempotencyKey: randomUUID(),
+        requestHash: '0'.repeat(64),
+        openedById: a.actor.userId,
+        subtotalCents: 100,
+        totalCents: 100,
+      },
+    });
+  await db.posSaleLine.create({
+    data: {
+      companyId: f.companyId,
+      saleId: otherSale.id,
+      productId: f.product.id,
+      name: 'Item schema outra unidade',
+      unitPriceCents: 100,
+      quantity: 1,
+    },
+  });
+  const otherReceipt = await db.posReceipt.create({
+      data: {
+        companyId: f.companyId,
+        saleId: otherSale.id,
+        cashSessionId: f.otherCash.id,
+        idempotencyKey: randomUUID(),
+        amountCents: 100,
+        method: 'CASH',
+        recordedById: a.actor.userId,
+      },
+    }),
+    otherRefund = await db.posRefund.create({
+      data: {
+        companyId: f.companyId,
+        saleId: otherSale.id,
+        receiptId: otherReceipt.id,
+        cashSessionId: f.otherCash.id,
+        idempotencyKey: randomUUID(),
+        amountCents: 50,
+        reason: 'Fixture schema',
+        recordedById: a.actor.userId,
+      },
+    });
+  const before = await db.posSale.findUniqueOrThrow({
+      where: { id: otherSale.id },
+      include: { payments: true, refunds: true },
+    }),
+    board = await ops.board(a.actor);
+  expect(board.sales.map((s) => s.id)).toEqual([f.sale.id]);
+  expect(board.cash?.id).toBe(f.cash.id);
+  await expect(
+    ops.openSale(a.actor, { idempotencyKey: otherSale.idempotencyKey }),
+  ).rejects.toThrow('outra unidade');
+  await expect(
+    ops.receive(a.actor, otherSale.id, {
+      idempotencyKey: otherReceipt.idempotencyKey,
+      amountCents: 100,
+      method: 'CASH',
+      confirmed: true,
+    }),
+  ).rejects.toThrow();
+  await expect(
+    ops.refund(a.actor, otherReceipt.id, {
+      idempotencyKey: otherRefund.idempotencyKey,
+      amountCents: 50,
+      reason: otherRefund.reason,
+      confirmed: true,
+    }),
+  ).rejects.toThrow();
+  await expect(
+    ops.cancel(a.actor, otherSale.id, { reason: 'Tentativa indevida QA' }),
+  ).rejects.toThrow();
+  const receipt = await ops.receive(a.actor, f.sale.id, {
+    idempotencyKey: randomUUID(),
+    amountCents: 100,
+    method: 'CASH',
+    confirmed: true,
+  });
+  expect(receipt.cashSessionId).toBe(f.cash.id);
+  const refund = await ops.refund(a.actor, receipt.id, {
+    idempotencyKey: randomUUID(),
+    amountCents: 100,
+    reason: 'Devolução manual fictícia QA',
+    confirmed: true,
+  });
+  expect(refund.cashSessionId).toBe(f.cash.id);
+  expect(
+    await db.posSale.findUniqueOrThrow({
+      where: { id: otherSale.id },
+      include: { payments: true, refunds: true },
+    }),
+  ).toEqual(before);
+  await expect(ops.board({ ...a.actor, unitId: f.draft.id })).rejects.toThrow();
+  expect(await financialSnapshot()).toBe(legacyBefore);
+});
+
+test('operational context requires the expected canonical unit and revalidates live grants', async () => {
+  const auth = await identity(a.actor);
+  const main = await db.businessUnit.findFirstOrThrow({
+    where: { companyId: a.company.id, isDefault: true },
+  });
+  for (const header of [undefined, 'main', main.id])
+    expect((await unitSession.operation(auth, header)).unitId).toBeNull();
+  for (const header of [randomUUID(), 'invalid', ['main']])
+    await expect(unitSession.operation(auth, header)).rejects.toThrow();
+  const user = await db.user.create({
+    data: {
+      name: 'Unidade QA',
+      email: randomUUID() + '@qa.invalid',
+      passwordHash: 'not-a-login',
+    },
+  });
+  const member = await db.membership.create({
+    data: {
+      companyId: a.company.id,
+      userId: user.id,
+      role: 'RECEPTIONIST',
+      unitAccessMode: 'SELECTED',
+    },
+  });
+  const staff = await identity({ userId: user.id, companyId: a.company.id });
+  await expect(unitSession.operation(staff, 'main')).rejects.toThrow();
+  await db.membershipUnitAccess.create({
+    data: { companyId: a.company.id, membershipId: member.id, unitId: main.id },
+  });
+  expect((await unitSession.operation(staff, 'main')).role).toBe(
+    'RECEPTIONIST',
+  );
+  await db.membership.update({
+    where: { id: member.id },
+    data: { restrictedCapabilities: ['pos'] },
+  });
+  expect(
+    (await unitSession.operation(staff, 'main')).restrictedCapabilities,
+  ).toEqual(['pos']);
+  await db.membershipUnitAccess.deleteMany({
+    where: { membershipId: member.id },
+  });
+  await expect(unitSession.operation(staff, 'main')).rejects.toThrow();
+  const draft = await db.businessUnit.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Contexto draft',
+      slug: 'contexto-draft',
+    },
+  });
+  await db.authSession.update({
+    where: { id: auth.session.id },
+    data: { selectedUnitId: draft.id },
+  });
+  await expect(unitSession.operation(auth, draft.id)).rejects.toThrow();
+});
+
+test('inventory counts and consumes only main lots, preserving aggregate and draft-unit balances', async () => {
+  const ops = new OperationsService(db as never, rights),
+    inventory = new InventoryService(db as never, ops, rights);
+  await db.planFeature.create({
+    data: {
+      planId: a.plan.id,
+      code: 'inventory',
+      name: 'Estoque QA',
+      enabled: true,
+    },
+  });
+  const draft = await db.businessUnit.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Lotes QA draft',
+      slug: 'lotes-qa-draft',
+    },
+  });
+  const product = await db.posProduct.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Material multiunidade QA',
+      priceCents: 100,
+      stockManaged: true,
+      stockMilli: 5000,
+    },
+  });
+  const foreign = await db.posInventoryLot.create({
+    data: {
+      companyId: a.company.id,
+      unitId: draft.id,
+      productId: product.id,
+      code: 'draft',
+      quantityMilli: 5000,
+      unitCostCents: 20,
+    },
+  });
+  const move = (type: string, extra: Record<string, unknown>) =>
+    inventory.move(a.actor, {
+      productId: product.id,
+      type,
+      reason: 'Contagem fictícia QA',
+      idempotencyKey: randomUUID(),
+      ...extra,
+    });
+  await move('INVENTORY', { countedMilli: 2000 });
+  expect(
+    (await db.posProduct.findUniqueOrThrow({ where: { id: product.id } }))
+      .stockMilli,
+  ).toBe(7000);
+  expect(
+    (await inventory.dashboard(a.actor)).products.find(
+      (p) => p.id === product.id,
+    )?.stockMilli,
+  ).toBe(2000);
+  expect(
+    (await inventory.dashboard(a.actor)).lots.some((l) => l.id === foreign.id),
+  ).toBe(false);
+  await move('INTERNAL', { quantityMilli: 1000 });
+  await expect(move('INTERNAL', { quantityMilli: 2000 })).rejects.toThrow(
+    'insuficiente',
+  );
+  expect(
+    (await db.posInventoryLot.findUniqueOrThrow({ where: { id: foreign.id } }))
+      .quantityMilli,
+  ).toBe(5000);
+  expect(
+    (await db.posProduct.findUniqueOrThrow({ where: { id: product.id } }))
+      .stockMilli,
+  ).toBe(6000);
+  const outgoing = await db.posInventoryMovement.findFirstOrThrow({
+    where: {
+      companyId: a.company.id,
+      lot: { productId: product.id, unitId: null },
+      quantityMilli: { lt: 0 },
+    },
+  });
+  await inventory.restore(a.actor, outgoing.id, {
+    quantityMilli: 500,
+    reason: 'Devolução física QA',
+    idempotencyKey: randomUUID(),
+  });
+  const returned = await inventory.dashboard(a.actor);
+  expect(returned.products.find((p) => p.id === product.id)?.stockMilli).toBe(
+    1500,
+  );
+  expect(
+    (await db.posProduct.findUniqueOrThrow({ where: { id: product.id } }))
+      .stockMilli,
+  ).toBe(6500);
+  const foreignOp = await db.posInventoryOperation.create({
+    data: {
+      companyId: a.company.id,
+      unitId: draft.id,
+      sourceKey: randomUUID(),
+      requestHash: 'fixture',
+      type: 'ENTRY',
+      actorId: a.actor.userId,
+      reason: 'Fixture draft',
+    },
+  });
+  await expect(
+    inventory.move(a.actor, {
+      productId: product.id,
+      type: 'ENTRY',
+      quantityMilli: 1000,
+      reason: 'Tentativa replay QA',
+      idempotencyKey: foreignOp.sourceKey,
+    }),
+  ).rejects.toThrow('Chave');
+});
+
+test('financial summaries and paginated export exclude stored draft-unit receipts and bind cursors to unit', async () => {
+  const f = await parentScopeFixture(),
+    report = new FinancialReportService(db as never);
+  const foreignSale = await db.posSale.create({
+    data: {
+      companyId: f.companyId,
+      unitId: f.draft.id,
+      idempotencyKey: randomUUID(),
+      requestHash: 'fixture',
+      openedById: a.actor.userId,
+    },
+  });
+  for (const [saleId, cashSessionId, amountCents] of [
+    [f.sale.id, f.cash.id, 100],
+    [foreignSale.id, f.otherCash.id, 999],
+  ] as const) {
+    await db.posReceipt.create({
+      data: {
+        companyId: f.companyId,
+        saleId,
+        cashSessionId,
+        amountCents,
+        idempotencyKey: randomUUID(),
+        method: 'CASH',
+        recordedById: a.actor.userId,
+      },
+    });
+  }
+  const main = await report.report(a.actor),
+    entries = await report.entries(a.actor);
+  expect(main.totals.receivedCents).toBe(100);
+  expect(main.cashSessions.map((c) => c.id)).toEqual([f.cash.id]);
+  expect(entries.entries.map((e) => e.amountCents)).toEqual([100]);
+  const period = {
+    companyId: f.companyId,
+    from: entries.period.from,
+    to: entries.period.to,
+  };
+  vi.stubEnv('AUTH_JWT_SECRET', '2'.repeat(64));
+  try {
+    const cursor = encodeReportCursor({
+      ...period,
+      unitId: f.draft.id,
+      asOf: entries.asOf,
+      at: entries.entries[0].at.toISOString(),
+      kind: 'recebimento',
+      id: entries.entries[0].id,
+    });
+    await expect(report.entries(a.actor, { cursor })).rejects.toThrow('Cursor');
+    const legacy = encodeReportCursor({
+      ...period,
+      asOf: entries.asOf,
+      at: entries.entries[0].at.toISOString(),
+      kind: 'recebimento',
+      id: entries.entries[0].id,
+    });
+    expect(decodeReportCursor(legacy, { ...period, unitId: null }).id).toBe(
+      entries.entries[0].id,
+    );
+    expect(() =>
+      decodeReportCursor(legacy, { ...period, unitId: f.draft.id }),
+    ).toThrow('Cursor');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test('business intelligence scopes cash flow and expenses, rejects foreign expense reversal and cursor', async () => {
+  const f = await parentScopeFixture();
+  await db.planFeature.create({
+    data: {
+      planId: a.plan.id,
+      code: 'business_intelligence',
+      name: 'BI QA',
+      enabled: true,
+    },
+  });
+  const ops = new OperationsService(db as never, rights),
+    expenses = new ExpenseService(db as never, rights, ops),
+    bi = new IntelligenceService(db as never, rights);
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+  }).format(new Date());
+  const foreign = await db.businessExpense.create({
+    data: {
+      companyId: a.company.id,
+      unitId: f.draft.id,
+      idempotencyKey: randomUUID(),
+      requestHash: 'fixture',
+      amountCents: 900,
+      category: 'OTHER',
+      description: 'Fixture draft QA',
+      method: 'PIX',
+      reference: 'sem liquidação externa',
+      incurredOn: new Date(today + 'T00:00:00Z'),
+      paidAt: new Date(),
+      actorId: a.actor.userId,
+    },
+  });
+  const body = {
+    idempotencyKey: randomUUID(),
+    amountCents: 100,
+    category: 'OTHER',
+    description: 'Despesa QA principal',
+    method: 'PIX',
+    reference: 'registro manual fictício',
+    incurredOn: today,
+    paidOn: today,
+    confirmed: true,
+  };
+  const main = await expenses.record(a.actor, body);
+  expect(main.unitId).toBeNull();
+  const report = await bi.report(a.actor, {});
+  expect(report.totals.expensesPaidCents).toBe(100);
+  expect(report.expenses.map((e) => e.id)).toEqual([main.id]);
+  await expect(bi.expenses(a.actor, { cursor: foreign.id })).rejects.toThrow(
+    'Cursor',
+  );
+  await expect(
+    expenses.reverse(a.actor, foreign.id, {
+      idempotencyKey: randomUUID(),
+      reason: 'Tentativa QA',
+      reference: 'QA',
+      confirmed: true,
+    }),
+  ).rejects.toThrow('não encontrada');
+  await expect(
+    expenses.record(a.actor, {
+      ...body,
+      idempotencyKey: foreign.idempotencyKey,
+    }),
+  ).rejects.toThrow('Chave');
+  await expenses.reverse(a.actor, main.id, {
+    idempotencyKey: randomUUID(),
+    reason: 'Devolução fictícia QA',
+    reference: 'QA manual',
+    confirmed: true,
+  });
+  expect((await bi.report(a.actor, {})).totals.expensesPaidCents).toBe(0);
+  expect(
+    (await db.businessExpense.findUniqueOrThrow({ where: { id: foreign.id } }))
+      .amountCents,
+  ).toBe(900);
+});
+
+test('resource management cannot expose or remove another unit room, block or service assignment', async () => {
+  const f = await parentScopeFixture(),
+    ops = new OperationsService(db as never, rights),
+    resources = new ResourcesService(db as never, ops, rights);
+  await db.planFeature.create({
+    data: {
+      planId: a.plan.id,
+      code: 'shared_resources',
+      name: 'Recursos QA',
+      enabled: true,
+    },
+  });
+  const service = await db.service.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Serviço salas QA',
+      durationMinutes: 30,
+      priceCents: 100,
+    },
+  });
+  const foreign = await db.sharedResource.create({
+    data: {
+      companyId: a.company.id,
+      unitId: f.draft.id,
+      name: 'Sala draft QA',
+      kind: 'ROOM',
+    },
+  });
+  await db.serviceResourceLink.create({
+    data: {
+      companyId: a.company.id,
+      serviceId: service.id,
+      resourceId: foreign.id,
+    },
+  });
+  const main = await resources.create(a.actor, {
+    id: randomUUID(),
+    name: 'Sala principal QA',
+    kind: 'ROOM',
+  });
+  await resources.assign(a.actor, service.id, { resourceIds: [main.id] });
+  expect(
+    await db.serviceResourceLink.count({ where: { serviceId: service.id } }),
+  ).toBe(2);
+  const listed = await resources.list(a.actor);
+  expect(listed.resources.map((r) => r.id)).toEqual([main.id]);
+  expect(
+    listed.services
+      .find((s) => s.id === service.id)
+      ?.resourceLinks.map((r) => r.resourceId),
+  ).toEqual([main.id]);
+  await expect(
+    resources.state(a.actor, foreign.id, { active: false }),
+  ).rejects.toThrow();
+  await expect(
+    resources.create(a.actor, {
+      id: foreign.id,
+      name: foreign.name,
+      kind: foreign.kind,
+    }),
+  ).rejects.toThrow('Identificador');
+  await expect(
+    resources.assign(a.actor, service.id, { resourceIds: [foreign.id] }),
+  ).rejects.toThrow();
+  await resources.assign(a.actor, service.id, { resourceIds: [] });
+  expect(
+    (
+      await db.serviceResourceLink.findMany({
+        where: { serviceId: service.id },
+      })
+    ).map((r) => r.resourceId),
+  ).toEqual([foreign.id]);
+  const block = await db.resourceBlock.create({
+    data: {
+      id: randomUUID(),
+      companyId: a.company.id,
+      resourceId: foreign.id,
+      startsAt: new Date(),
+      endsAt: new Date(Date.now() + 3600000),
+      reason: 'Bloqueio schema QA',
+      actorId: a.actor.userId,
+    },
+  });
+  await expect(resources.unblock(a.actor, block.id)).rejects.toThrow();
+  await expect(
+    resources.block(a.actor, foreign.id, {
+      id: block.id,
+      startsAt: block.startsAt.toISOString(),
+      endsAt: block.endsAt.toISOString(),
+      reason: block.reason,
+    }),
+  ).rejects.toThrow();
+  expect(
+    (await db.resourceBlock.findUniqueOrThrow({ where: { id: block.id } }))
+      .active,
+  ).toBe(true);
+});
+
+test('agenda lists and decisions stay in main and replacing availability preserves the draft schedule', async () => {
+  const f = await parentScopeFixture(),
+    bookings = new BookingsService(db as never, rights);
+  const professional = await db.professionalProfile.create({
+    data: {
+      companyId: a.company.id,
+      membershipId: a.actor.membershipId,
+      displayName: 'Profissional agenda QA',
+    },
+  });
+  const service = await db.service.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Agenda QA',
+      durationMinutes: 30,
+      priceCents: 100,
+    },
+  });
+  const customer = await db.customerProfile.create({
+    data: {
+      companyId: a.company.id,
+      name: 'Cliente fictício agenda QA',
+      phone: '+5511999990011',
+    },
+  });
+  const start = new Date(Date.now() + 86400000),
+    end = new Date(start.getTime() + 1800000);
+  const requests = [];
+  for (const unitId of [null, f.draft.id])
+    requests.push(
+      await db.bookingRequest.create({
+        data: {
+          companyId: a.company.id,
+          unitId,
+          customerId: customer.id,
+          idempotencyKey: randomUUID(),
+          requestHash: 'fixture',
+          termsVersion: 'QA-schema',
+          privacyVersion: 'QA-schema',
+          status: 'CONFIRMED',
+          holdExpiresAt: new Date(Date.now() + 600000),
+          items: {
+            create: {
+              serviceId: service.id,
+              professionalId: professional.id,
+              serviceName: service.name,
+              durationMinutes: 30,
+              priceCents: 100,
+              startsAt: start,
+              endsAt: end,
+            },
+          },
+        },
+      }),
+    );
+  expect(
+    (
+      await bookings.listRequests(a.company.id, 'OWNER', a.actor.membershipId)
+    ).map((r) => r.id),
+  ).toEqual([requests[0].id]);
+  const date = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+  }).format(start);
+  expect(
+    (
+      await bookings.agenda(a.company.id, 'OWNER', a.actor.membershipId, date)
+    ).items.map((i) => i.request.id),
+  ).toEqual([requests[0].id]);
+  await expect(
+    bookings.decide(a.company.id, requests[1].id, 'REJECTED'),
+  ).rejects.toThrow('não encontrada');
+  const foreign = await db.professionalAvailability.create({
+    data: {
+      companyId: a.company.id,
+      unitId: f.draft.id,
+      professionalId: professional.id,
+      weekday: 1,
+      startMinute: 600,
+      endMinute: 660,
+    },
+  });
+  await bookings.setAvailability(a.company.id, professional.id, {
+    windows: [{ weekday: 2, startMinute: 600, endMinute: 660 }],
+  });
+  expect(
+    await db.professionalAvailability.count({
+      where: { professionalId: professional.id },
+    }),
+  ).toBe(2);
+  expect(
+    (
+      await db.professionalAvailability.findUniqueOrThrow({
+        where: { id: foreign.id },
+      })
+    ).unitId,
+  ).toBe(f.draft.id);
 });

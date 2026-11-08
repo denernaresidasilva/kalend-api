@@ -1,3 +1,4 @@
+import { unitScope } from '../units/unit-domain.js';
 import { ConflictException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type { Operator, Sale } from './operations.service.js';
@@ -11,6 +12,7 @@ export async function takeInventory(
   tx: Prisma.TransactionClient,
   input: {
     companyId: string;
+    unitId?: string | null;
     productId: string;
     quantityMilli: number;
     operationId: string;
@@ -32,6 +34,7 @@ export async function takeInventory(
   const lots = await tx.posInventoryLot.findMany({
     where: {
       companyId: input.companyId,
+      unitId: input.unitId ?? null,
       productId: p.id,
       quantityMilli: { gt: 0 },
       ...(!input.includeExpired
@@ -112,20 +115,25 @@ export async function consumeInventory(
     }
   }
   if (!requirements.length) return false;
-  if (
-    await tx.posInventoryOperation.findUnique({
-      where: {
-        companyId_sourceKey: {
-          companyId: actor.companyId,
-          sourceKey: 'SALE:' + sale.id,
-        },
+  const previous = await tx.posInventoryOperation.findUnique({
+    where: {
+      companyId_sourceKey: {
+        companyId: actor.companyId,
+        sourceKey: 'SALE:' + sale.id,
       },
-    })
-  )
+    },
+  });
+  if (previous) {
+    if (previous.unitId !== (actor.unitId ?? null))
+      throw new ConflictException(
+        'Operação de estoque pertence a outra unidade.',
+      );
     return true;
+  }
   const operation = await tx.posInventoryOperation.create({
     data: {
       companyId: actor.companyId,
+      ...unitScope(actor),
       sourceKey: 'SALE:' + sale.id,
       requestHash: sale.id,
       type: 'SALE_FINALIZED',
@@ -137,6 +145,7 @@ export async function consumeInventory(
     await takeInventory(tx, {
       ...item,
       companyId: actor.companyId,
+      ...unitScope(actor),
       operationId: operation.id,
     });
   return true;

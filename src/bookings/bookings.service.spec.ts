@@ -53,7 +53,7 @@ describe('operational agenda isolation', () => {
     const { service, prisma } = agendaSetup();
     await service.agenda(companyId, 'OWNER', membershipId, '2026-11-02');
     expect(prisma.bookingRequestItem.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
-      companyId, startsAt: { lt: new Date('2026-11-03T03:00:00Z') }, endsAt: { gt: new Date('2026-11-02T03:00:00Z') }, request: { status: 'CONFIRMED' },
+      companyId, startsAt: { lt: new Date('2026-11-03T03:00:00Z') }, endsAt: { gt: new Date('2026-11-02T03:00:00Z') }, request: { status: 'CONFIRMED', unitId:null },
     } }));
   });
   it.each([undefined, ''])('defaults missing date %s to the current company date', async input => {

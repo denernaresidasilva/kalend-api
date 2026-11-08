@@ -501,6 +501,7 @@ export class AuthService {
         company: m.company,
       })),
       selectedCompanyId: selected?.companyId ?? null,
+      selectedUnitId: selected ? identity.session.selectedUnitId ?? null : null,
       session: {
         expiresAt: identity.session.expiresAt,
         refreshExpiresAt: identity.session.refreshExpiresAt,
