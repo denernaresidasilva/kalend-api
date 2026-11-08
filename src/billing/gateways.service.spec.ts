@@ -18,7 +18,10 @@ function serviceFixture(recurringEnabled = false) {
   };
   let writes = 0;
   const prisma = {
-    $transaction: async (callback: (tx: unknown) => unknown) => callback(prisma),
+    user: { findUnique: async () => ({ isActive: true, isSuperAdmin: true }) },
+    administrativeAudit: { create: async () => ({}) },
+    $transaction: async (callback: (tx: unknown) => unknown) =>
+      callback(prisma),
     gatewayConfiguration: {
       findUnique: async () => row,
       updateMany: async ({ data }: { data: Record<string, unknown> }) => {
@@ -26,7 +29,9 @@ function serviceFixture(recurringEnabled = false) {
         writes++;
         return { count: 1 };
       },
-      create: async () => { throw new Error('UNEXPECTED_CREATE'); },
+      create: async () => {
+        throw new Error('UNEXPECTED_CREATE');
+      },
     },
     payment: { count: async () => 0 },
   };
@@ -46,7 +51,11 @@ function serviceFixture(recurringEnabled = false) {
     }),
   };
   return {
-    target: new GatewaysService(prisma as never, vault as never, registry as never),
+    target: new GatewaysService(
+      prisma as never,
+      vault as never,
+      registry as never,
+    ),
     row: () => row,
     writes: () => writes,
   };
@@ -67,19 +76,24 @@ describe('GatewaysService PagBank environment changes', () => {
 
   it('rejects the obsolete generic publicId field instead of persisting unused credentials', async () => {
     const f = serviceFixture();
-    await expect(f.target.update('PAGBANK', { publicId: 'unused-public-key' }))
-      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      f.target.update('PAGBANK', { publicId: 'unused-public-key' }, 'admin'),
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(f.writes()).toBe(0);
   });
 
   it('allows checkout-only environment switch and clears old-environment recurring credentials', async () => {
     const f = serviceFixture();
-    const result = await f.target.update('PAGBANK', {
-      environment: 'PRODUCTION',
-      credentials: 'new-checkout-secret',
-      recurringCredentials: null,
-      recurringEnabled: false,
-    });
+    const result = await f.target.update(
+      'PAGBANK',
+      {
+        environment: 'PRODUCTION',
+        credentials: 'new-checkout-secret',
+        recurringCredentials: null,
+        recurringEnabled: false,
+      },
+      'admin',
+    );
 
     expect(f.writes()).toBe(1);
     expect(f.row()).toMatchObject({
@@ -100,23 +114,35 @@ describe('GatewaysService PagBank environment changes', () => {
 
   it('rejects enabling recurrence in a new environment without a new scoped credential', async () => {
     const f = serviceFixture(true);
-    await expect(f.target.update('PAGBANK', {
-      environment: 'PRODUCTION',
-      credentials: 'new-checkout-secret',
-      recurringCredentials: null,
-      recurringEnabled: true,
-    })).rejects.toThrow('PAGBANK_RECURRING_CONFIGURATION_REQUIRED');
+    await expect(
+      f.target.update(
+        'PAGBANK',
+        {
+          environment: 'PRODUCTION',
+          credentials: 'new-checkout-secret',
+          recurringCredentials: null,
+          recurringEnabled: true,
+        },
+        'admin',
+      ),
+    ).rejects.toThrow('PAGBANK_RECURRING_CONFIGURATION_REQUIRED');
     expect(f.writes()).toBe(0);
     expect(f.row().environment).toBe('SANDBOX');
   });
 
   it('rejects checkout-only configuration if the caller omits the credential reset field', async () => {
     const f = serviceFixture();
-    await expect(f.target.update('PAGBANK', {
-      environment: 'PRODUCTION',
-      credentials: 'new-checkout-secret',
-      recurringEnabled: false,
-    })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      f.target.update(
+        'PAGBANK',
+        {
+          environment: 'PRODUCTION',
+          credentials: 'new-checkout-secret',
+          recurringEnabled: false,
+        },
+        'admin',
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(f.writes()).toBe(0);
   });
 });

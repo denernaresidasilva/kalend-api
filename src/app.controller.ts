@@ -1,3 +1,4 @@
+import { releaseRevision } from './common/release-identity.js';
 import { Inject } from '@nestjs/common';
 import { Controller, Get } from '@nestjs/common';
 import { AppService } from './app.service.js';
@@ -21,6 +22,8 @@ export class AppController {
 
     return {
       status: 'ok',
+      revision: releaseRevision(),
+      contractVersion: 1,
       api: 'online',
       database: 'connected',
       timestamp: new Date().toISOString(),

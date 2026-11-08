@@ -1,3 +1,4 @@
+import { revealConfirmationLink, removeConfirmationLink } from './outbox-capability.js';
 import { confirmationLink } from '../bookings/confirmation-link.js';
 import { waitlistLink } from '../bookings/waitlist-link.js';
 import { operationalEvent } from './operational-events.js';
@@ -380,11 +381,12 @@ export class CommunicationEngine {
               !(name === 'SECURITY_PASSWORD_CHANGED' && event.userId)
             )
               throw new BadRequestException('OUTBOX_RECIPIENT_SCOPE_INVALID');
+            if (name === 'OP_APPOINTMENT_CONFIRMATION') event.variables = revealConfirmationLink(event.variables, event, this.vault);
             requestedChannels(event.variables);
           } catch {
             await tx.globalCommunicationOutbox.update({
               where: { id },
-              data: { expandedAt: new Date(), lastError: 'OUTBOX_INVALID' },
+              data: { expandedAt: new Date(), lastError: 'OUTBOX_INVALID', ...(event.event === 'OP_APPOINTMENT_CONFIRMATION' ? {variables: removeConfirmationLink(event.variables)} : {}) },
             });
             await tx.globalCommunicationLog.create({
               data: {
@@ -707,7 +709,7 @@ export class CommunicationEngine {
             where: { id },
             data: failure
               ? { lastError: failure }
-              : { expandedAt: new Date(), lastError: null },
+              : { expandedAt: new Date(), lastError: null, ...(event.event === 'OP_APPOINTMENT_CONFIRMATION' ? {variables: removeConfirmationLink(event.variables)} : {}) },
           });
           if (options.qaMode)
             console.info(

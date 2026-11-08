@@ -6,7 +6,8 @@ export async function cashBalance(tx: Prisma.TransactionClient, companyId: strin
  const receipts = await tx.posReceipt.aggregate({ where: { companyId, cashSessionId: cash.id, method: 'CASH' }, _sum: { amountCents: true } });
  const refunds = await tx.posRefund.aggregate({ where: { companyId, cashSessionId: cash.id, receipt: { method: 'CASH' } }, _sum: { amountCents: true } });
  const payouts = await tx.posCommissionPayout.aggregate({ where: { companyId, cashSessionId: cash.id, method: 'CASH' }, _sum: { amountCents: true } });
- return cash.openingCents + (receipts._sum.amountCents ?? 0) - (refunds._sum.amountCents ?? 0) - (payouts._sum.amountCents ?? 0);
+ const expenses=await tx.businessExpense.aggregate({where:{companyId,cashSessionId:cash.id},_sum:{amountCents:true}});
+ return cash.openingCents + (receipts._sum.amountCents ?? 0) - (refunds._sum.amountCents ?? 0) - (payouts._sum.amountCents ?? 0) - (expenses._sum.amountCents??0);
 }
 export async function commissionPreview(tx: Pick<Prisma.TransactionClient, 'posCommissionRule'|'posPackageUse'>, sale: Sale) {
  const lines = sale.lines.filter(l => !l.voidedAt), allocation = allocateNet(lines.map(l => ({ id: l.id, gross: l.unitPriceCents * l.quantity })), sale.discountCents);

@@ -30,8 +30,10 @@ function setup(availableProviders = ['SMTP']) {
     },
     globalCommunicationDelivery: { count: vi.fn().mockResolvedValue(0) },
     globalCommunicationLog: { create: vi.fn() },
+    administrativeAudit:{create:vi.fn()},
     $transaction: vi.fn(),
     user: {
+      findUnique:vi.fn().mockResolvedValue({isActive:true,isSuperAdmin:true}),
       findFirst: vi.fn().mockResolvedValue({
         email: 'admin@example.test',
         phone: '+5511999999999',

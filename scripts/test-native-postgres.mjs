@@ -49,7 +49,7 @@ try {
     '-l',
     join(directory, 'server.log'),
     '-o',
-    `-h 127.0.0.1 -p ${port} -k ${directory}`,
+    `-h 127.0.0.1 -p ${port} -k ${directory} -c timezone=UTC`,
     '-w',
     'start',
   ]);
@@ -87,13 +87,9 @@ try {
   delete env.DATABASE_URL;
   const child = spawnSync(
     process.execPath,
-    [
-      'node_modules/vitest/vitest.mjs',
-      'run',
-      '--config',
-      'vitest.config.native.ts',
-      ...process.argv.slice(2),
-    ],
+    process.argv.includes('--integrated')
+      ? ['scripts/qa/integrated.mjs', ...process.argv.slice(2).filter(a => a !== '--integrated')]
+      : ['node_modules/vitest/vitest.mjs', 'run', '--config', 'vitest.config.native.ts', ...process.argv.slice(2)],
     { stdio: 'inherit', env },
   );
   process.exitCode = child.status ?? 1;

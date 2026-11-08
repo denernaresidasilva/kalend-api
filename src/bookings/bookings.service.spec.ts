@@ -56,6 +56,13 @@ describe('operational agenda isolation', () => {
       companyId, startsAt: { lt: new Date('2026-11-03T03:00:00Z') }, endsAt: { gt: new Date('2026-11-02T03:00:00Z') }, request: { status: 'CONFIRMED' },
     } }));
   });
+  it.each([undefined, ''])('defaults missing date %s to the current company date', async input => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-07T01:30:00Z'));
+    try {
+      const { service } = agendaSetup();
+      expect((await service.agenda(companyId, 'OWNER', membershipId, input)).date).toBe('2026-11-06');
+    } finally { vi.useRealTimers(); }
+  });
   it('restricts a professional to their own appointment items', async () => {
     const { service, prisma } = agendaSetup();
     await service.agenda(companyId, 'PROFESSIONAL', membershipId, '2026-11-02');
@@ -66,7 +73,7 @@ describe('operational agenda isolation', () => {
     await service.listRequests(companyId, 'PROFESSIONAL', membershipId);
     expect(prisma.bookingRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ items: expect.objectContaining({ where: { professional: { membershipId } } }) }) }));
   });
-  it.each(['2026-02-30', '2026-13-01', '', undefined, '2026-11-02T00:00:00Z'])('rejects invalid date %s before querying appointments', async (date) => {
+  it.each(['2026-02-30', '2026-13-01', '2026-11-02T00:00:00Z'])('rejects invalid date %s before querying appointments', async (date) => {
     const { service, prisma } = agendaSetup();
     await expect(service.agenda(companyId, 'OWNER', membershipId, date)).rejects.toThrow('data válida');
     expect(prisma.bookingRequestItem.findMany).not.toHaveBeenCalled();

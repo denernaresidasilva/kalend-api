@@ -11,6 +11,12 @@ describe('configuration', () => {
     vi.stubEnv('GATEWAY_ENCRYPTION_KEY', 'ab'.repeat(32));
     let row: any = null;
     const db = {
+      user: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValue({ isActive: true, isSuperAdmin: true }),
+      },
+      administrativeAudit: { create: vi.fn() },
       gatewayConfiguration: {
         findUnique: vi.fn().mockImplementation(() => row),
         create: vi
@@ -50,16 +56,22 @@ describe('configuration', () => {
     '%s encrypts writes, returns flags, requires real connection test before enabling',
     async (gateway) => {
       const { service, row, test } = setup();
-      await service.update(gateway, {
-        credentials: 'fixture-api',
-        ...(gateway === 'PAGBANK' ? {} : { webhookSecret: 'fixture-webhook' }),
-      });
-      expect(row().credentialsEncrypted).not.toContain('fixture-api');
-      await expect(service.update(gateway, { enabled: true })).rejects.toThrow(
-        'GATEWAY_VALIDATION_REQUIRED',
+      await service.update(
+        gateway,
+        {
+          credentials: 'fixture-api',
+          ...(gateway === 'PAGBANK'
+            ? {}
+            : { webhookSecret: 'fixture-webhook' }),
+        },
+        'admin',
       );
+      expect(row().credentialsEncrypted).not.toContain('fixture-api');
+      await expect(
+        service.update(gateway, { enabled: true }, 'admin'),
+      ).rejects.toThrow('GATEWAY_VALIDATION_REQUIRED');
       await service.test(gateway);
-      await service.update(gateway, { enabled: true });
+      await service.update(gateway, { enabled: true }, 'admin');
       expect(test).toHaveBeenCalledOnce();
       const result = await service.get(gateway);
       expect(result.enabled).toBe(true);
@@ -67,7 +79,11 @@ describe('configuration', () => {
       expect(JSON.stringify(result)).not.toMatch(
         /fixture-api|fixture-webhook|Encrypted/,
       );
-      await service.update(gateway, { credentials: 'replacement-fixture' });
+      await service.update(
+        gateway,
+        { credentials: 'replacement-fixture' },
+        'admin',
+      );
       expect(row().enabled).toBe(false);
       expect(row().status).toBe('PENDING_VALIDATION');
     },
@@ -75,14 +91,18 @@ describe('configuration', () => {
   it('PagBank never persists a manually supplied public key as a secret and exposes test checks', async () => {
     const { service, row, test } = setup();
     await expect(
-      service.update('PAGBANK', { webhookSecret: 'public-fixture' }),
+      service.update('PAGBANK', { webhookSecret: 'public-fixture' }, 'admin'),
     ).rejects.toThrow('PAGBANK_WEBHOOK_KEY_MANAGED_BY_PROVIDER');
     expect(row()).toBeNull();
-    await service.update('PAGBANK', {
-      credentials: 'fixture',
-      recurringCredentials: 'fixture-recurring',
-      recurringEnabled: true,
-    });
+    await service.update(
+      'PAGBANK',
+      {
+        credentials: 'fixture',
+        recurringCredentials: 'fixture-recurring',
+        recurringEnabled: true,
+      },
+      'admin',
+    );
     test.mockResolvedValue({
       credentials: 'CREDENTIALS_VALID',
       webhookKey: 'WEBHOOK_KEY_AVAILABLE',
@@ -98,38 +118,54 @@ describe('configuration', () => {
   });
   it('Asaas rejects API key reused as webhook token including partial replacement', async () => {
     const { service } = setup();
-    await service.update('ASAAS', {
-      credentials: 'api-fixture',
-      webhookSecret: 'hook-fixture',
-    });
+    await service.update(
+      'ASAAS',
+      {
+        credentials: 'api-fixture',
+        webhookSecret: 'hook-fixture',
+      },
+      'admin',
+    );
     await expect(
-      service.update('ASAAS', { webhookSecret: 'api-fixture' }),
+      service.update('ASAAS', { webhookSecret: 'api-fixture' }, 'admin'),
     ).rejects.toThrow('WEBHOOK_SEPARATE_SECRET_REQUIRED');
   });
   it('does not relabel history or reuse sandbox credentials in production', async () => {
     const { service, db } = setup();
-    await service.update('STRIPE', {
-      credentials: 'fixture',
-      webhookSecret: 'hook',
-    });
+    await service.update(
+      'STRIPE',
+      {
+        credentials: 'fixture',
+        webhookSecret: 'hook',
+      },
+      'admin',
+    );
     await expect(
-      service.update('STRIPE', { environment: 'PRODUCTION' }),
+      service.update('STRIPE', { environment: 'PRODUCTION' }, 'admin'),
     ).rejects.toThrow();
     db.payment.count.mockResolvedValue(1);
     await expect(
-      service.update('STRIPE', {
-        environment: 'PRODUCTION',
-        credentials: 'other',
-        webhookSecret: 'other-hook',
-      }),
+      service.update(
+        'STRIPE',
+        {
+          environment: 'PRODUCTION',
+          credentials: 'other',
+          webhookSecret: 'other-hook',
+        },
+        'admin',
+      ),
     ).rejects.toThrow('GATEWAY_HAS_FINANCIAL_HISTORY');
   });
   it('failed connection remains disabled, hides provider exception', async () => {
     const { service, row, test } = setup();
-    await service.update('STRIPE', {
-      credentials: 'fixture',
-      webhookSecret: 'hook',
-    });
+    await service.update(
+      'STRIPE',
+      {
+        credentials: 'fixture',
+        webhookSecret: 'hook',
+      },
+      'admin',
+    );
     test.mockRejectedValue(new Error('sensitive-provider-message'));
     await expect(service.test('STRIPE')).rejects.toThrow(
       'GATEWAY_CONNECTION_FAILED',

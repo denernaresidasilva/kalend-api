@@ -18,9 +18,11 @@ function setup() {
     isActive: true, isSuperAdmin: true, createdAt: now, updatedAt: now, memberships: [],
   };
   const db = {
+    administrativeAudit:{create:vi.fn().mockResolvedValue({})},
     user: {
       findMany: vi.fn().mockResolvedValue([user, admin]),
       findUnique: vi.fn().mockImplementation(async (args) => {
+        if(args.where.id==='admin')return admin;
         if (args.include) return args.where.id === user.id ? user : null;
         return args.where.id === user.id
           ? { id: user.id, email: user.email, isActive: user.isActive, isSuperAdmin: user.isSuperAdmin }
@@ -112,24 +114,24 @@ describe('Super Admin user management', () => {
 
   it('updates supported profile fields without allowing email or privilege mass assignment', async () => {
     const { service, db, user } = setup();
-    await expect(service.update(user.id, { name: 'Nome atualizado', phone: '11999999999' }))
+    await expect(service.update(user.id, { name: 'Nome atualizado', phone: '11999999999' }, 'admin'))
       .resolves.toMatchObject({ name: 'Nome atualizado', phone: '+5511999999999' });
     expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: user.id }, data: { name: 'Nome atualizado', phone: '+5511999999999' },
     }));
-    await expect(service.update(user.id, { phone: 'invalid' })).rejects.toThrow('Telefone inválido.');
-    await expect(service.update(user.id, { email: 'attacker@example.test' })).rejects.toThrow('Campo não permitido');
-    await expect(service.update(user.id, { isSuperAdmin: true })).rejects.toThrow('Campo não permitido');
+    await expect(service.update(user.id, { phone: 'invalid' }, 'admin')).rejects.toThrow('Telefone inválido.');
+    await expect(service.update(user.id, { email: 'attacker@example.test' }, 'admin')).rejects.toThrow('Campo não permitido');
+    await expect(service.update(user.id, { isSuperAdmin: true }, 'admin')).rejects.toThrow('Campo não permitido');
   });
 
   it('validates companies and roles and preserves memberships explicitly retained for multi-company users', async () => {
     const { service, db, user, companyB } = setup();
-    await expect(service.update(user.id, { memberships: [{ companyId: companyB.id, role: 'SUPER_ADMIN', isActive: true }] }))
+    await expect(service.update(user.id, { memberships: [{ companyId: companyB.id, role: 'SUPER_ADMIN', isActive: true }] }, 'admin'))
       .rejects.toThrow('Função inválida');
     db.company.findMany.mockResolvedValue([companyB]);
     const updated = await service.update(user.id, {
       memberships: [{ companyId: companyB.id, role: 'PROFESSIONAL', isActive: true }],
-    });
+    }, 'admin');
     expect(db.membership.updateMany).toHaveBeenCalledWith({
       where: { userId: user.id }, data: { isActive: false },
     });
@@ -141,12 +143,12 @@ describe('Super Admin user management', () => {
     db.company.findMany.mockResolvedValue([]);
     await expect(service.update(user.id, {
       memberships: [{ companyId: randomUUID(), role: 'OWNER', isActive: true }],
-    })).rejects.toThrow('Uma ou mais empresas não existem');
+    }, 'admin')).rejects.toThrow('Uma ou mais empresas não existem');
   });
 
   it('deactivates orphan users and revokes sessions when their final membership is removed', async () => {
     const { service, db, user } = setup();
-    await service.update(user.id, { memberships: [] });
+    await service.update(user.id, { memberships: [] }, 'admin');
     expect(db.user.update).toHaveBeenCalledWith({ where: { id: user.id }, data: { isActive: false } });
     expect(db.authSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { userId: user.id, revokedAt: null },
@@ -160,17 +162,17 @@ describe('Super Admin user management', () => {
     db.company.findMany.mockResolvedValue([companyA]);
     await service.update(user.id, {
       memberships: [{ companyId: companyA.id, role: 'OWNER', isActive: true }],
-    });
+    }, 'admin');
     expect(user.isActive).toBe(true);
     expect(db.authSession.updateMany).not.toHaveBeenCalled();
   });
 
   it('soft-deletes a common user, deactivates links and revokes all sessions after exact email confirmation', async () => {
     const { service, db, user } = setup();
-    await expect(service.remove(user.id, { confirmationEmail: 'wrong@example.test' }))
+    await expect(service.remove(user.id, { confirmationEmail: 'wrong@example.test' }, 'admin'))
       .rejects.toThrow('O e-mail de confirmação não corresponde');
     expect(db.user.updateMany).not.toHaveBeenCalled();
-    await expect(service.remove(user.id, { confirmationEmail: user.email }))
+    await expect(service.remove(user.id, { confirmationEmail: user.email }, 'admin'))
       .resolves.toEqual({ deactivated: true, userId: user.id });
     expect(db.user.updateMany).toHaveBeenCalledWith({
       where: { id: user.id, isSuperAdmin: false }, data: { isActive: false },
@@ -186,14 +188,14 @@ describe('Super Admin user management', () => {
 
   it('accepts email confirmation case-insensitively like login', async () => {
     const { service, user } = setup();
-    await expect(service.remove(user.id, { confirmationEmail: user.email.toUpperCase() }))
+    await expect(service.remove(user.id, { confirmationEmail: user.email.toUpperCase() }, 'admin'))
       .resolves.toEqual({ deactivated: true, userId: user.id });
   });
 
   it('never allows deleting or deactivating a Super Admin', async () => {
     const { service, db, admin } = setup();
-    await expect(service.remove(admin.id, { confirmationEmail: admin.email })).rejects.toThrow('Super Admin não pode ser excluído');
-    await expect(service.update(admin.id, { isActive: false })).rejects.toThrow('Não é permitido desativar');
+    await expect(service.remove(admin.id, { confirmationEmail: admin.email }, 'admin')).rejects.toThrow('Super Admin não pode ser excluído');
+    await expect(service.update(admin.id, { isActive: false }, 'admin')).rejects.toThrow('Não é permitido desativar');
     expect(db.user.updateMany).not.toHaveBeenCalled();
     expect(db.authSession.updateMany).not.toHaveBeenCalled();
   });

@@ -1,0 +1,63 @@
+# QA local isolado pós-auditoria
+
+Esta infraestrutura prepara testes técnicos e a próxima homologação independente. Não publica em DEV, não usa `kalend_dev`/PROD e não certifica integrações externas.
+
+## Pré-requisitos
+
+Node 24.21.0, dependências API/Web instaladas, binários PostgreSQL **16**, Python 3, OpenSSL e Chrome em `/usr/bin/google-chrome`. Indicar os binários pelo `KALEND_PG_BIN`. Os testes recusam execução root. Não usar credenciais de DEV/PROD nos comandos.
+
+```bash
+export PATH=/home/guest/.nvm/versions/node/v24.21.0/bin:$PATH
+export KALEND_PG_BIN=/tmp/kalend-pg16-tools/root/usr/lib/postgresql/16/bin
+# Ajustar o caminho dos binários conforme a instalação local.
+env -u DATABASE_URL DOTENV_CONFIG_PATH=/dev/null npm run test:native
+env -u DATABASE_URL DOTENV_CONFIG_PATH=/dev/null npm run qa:smoke
+```
+
+`test-native-postgres.mjs` cria um cluster novo em `/tmp/kalend-native-pg-*`, com nome aleatório `kalend_audit_ephemeral_*`, papel próprio e marcador de propriedade. Confere `data_directory`; aplica migrations somente nesse banco. O cluster é parado ao terminar; seus arquivos não são apagados automaticamente. Não reutiliza bancos anteriores e não executa `migrate reset`.
+
+`qa:smoke` compila a API e uma cópia privada da Web sem `.env`/arquivos privados, sobe serviços em loopback e origens HTTPS distintas. Seeds usam serviços reais: duas empresas fictícias; proprietário, profissional, recepcionista, contador, cliente e Super Admin; serviços, estoque/lotes/materiais, caixa, pacotes, clube manual, gift cards, fidelidade, agendamento e comanda. As identidades são exclusivas desse banco. Não representam liquidação externa.
+
+O smoke atual entra pelo formulário Web em seis perfis, confirma identidade e painel, captura screenshots/traces/storage states e falhas de console/rede. Exercita solicitação de recuperação, worker, captura SMTP local, reset pela Web e revogação de sessões. Registra `officialHomologation:false`. **Não cobre ainda todas as jornadas financeiras, estoque, resoluções ou módulos 2.0.**
+
+## Sessão reutilizável
+
+```bash
+env -u DATABASE_URL DOTENV_CONFIG_PATH=/dev/null npm run qa:serve
+```
+
+O terminal informa apenas raiz privada e URL local. A raiz `/tmp/kalend-qa-integrated-*` contém `identities.private.json`, `runtime.private.json`, `recipients.private.json`, logs e artefatos privados. Diretório 0700 e arquivos 0600. Não publicar esses arquivos nem copiá-los para relatórios/commits. Storage states autenticados devem ser tratados como credenciais. A sessão serve até SIGINT/SIGTERM; então os serviços e o cluster próprio são encerrados. Não copiar states entre clusters/empresas.
+
+O navegador deve usar as identidades pelo formulário de login em `/`, ou states gerados após essa autenticação. Um HTTP 200 de API não substitui essa prova. TLS autossinado e exceção de certificado existem somente no navegador local QA.
+
+## Transportes
+
+SMTP de captura fica exclusivamente em `127.0.0.1:1025`, aceita apenas a lista fictícia criada no cluster e mantém MIME privado em `smtp/`. O worker de recuperação usa o mesmo serviço de produção, com destino loopback imposto pelo ambiente QA. Aceite SMTP não comprova entrega externa. WhatsApp QA/device Push/provedor IA e gateways sandbox precisam de configuração/autorização de destinatários próprios; **não estão homologados por este harness**. Não usar contatos reais.
+
+## Relógio virtual
+
+A API QA usa preload `clock.cjs`, condicionado ao marcador do cluster novo e ao caminho privado. O arquivo `clock.private.json` aceita `{"mode":"realtime"}` ou `{"now":"2026-11-07T12:00:00.000Z"}`. Alterar somente esse arquivo na sessão QA. Não mudar o relógio da VPS. Date/Date.now da aplicação avançam; timers reais e PostgreSQL `CURRENT_TIMESTAMP` **não** avançam. Cenários baseados em SQL precisam fixtures com datas apropriadas; essa limitação impede declarar testes de tempo completos apenas movendo esse relógio.
+
+## Runners visuais antigos
+
+Na Web, `npm run test:browser` prepara cópia temporária sem `.env`, build com `https://api.kalend.invalid` e executa scripts antigos serialmente, com lock e prazo. São fixtures de apresentação, não substituem autenticação real, testes financeiros ou homologação DEV. Saída fica em `/tmp/kalend-web-fixture-*`. Não executar os scripts antigos diretamente contra um build apontando para DEV/PROD.
+
+## Continuidade
+
+Resultados técnicos ficam em `smoke.json` (resumo) ou `failure.json` e logs privados. Corrigir a causa de cada falha; não ignorar erros para promover homologação. Após a publicação integrada, iniciar uma rodada independente com matriz de jornadas/papéis/resoluções e destinatários QA autorizados. Este README não anuncia publicação nem prontidão comercial.
+
+## Regressão técnica do estoque
+
+Com uma sessão `qa:serve` em execução, usar a raiz privada informada por ela:
+
+```bash
+KALEND_QA_ROOT=/tmp/kalend-qa-integrated-XXXXXX npm run qa:inventory
+```
+
+O runner recusa raízes sem marcador e origens que não sejam localhost. Autentica pelo formulário Web os proprietários A/B, contador e profissional; valida identidade, empresa e painel. Usa a interface para entrada de lote e materiais; chama APIs reais do mesmo cluster para atender/finalizar/estornar/devolver, conferindo saldos e idempotência. O preço pago segue o total real com benefício do clube fictício, sem fixar o preço de tabela. Verifica permissões, isolamento e overflow do proprietário/contador em 320, 360, 375, 390, 430, 768, 1024 e 1366px. Guarda screenshots/traces privados e `inventory-smoke.json`; relatórios de falha preservam o ponto interrompido. Ao terminar, sai das sessões e retira somente os materiais criados pelo próprio ensaio. Não limpa o histórico financeiro QA nem altera serviços compartilhados. As operações de PDV pela API não substituem a futura jornada completa do PDV pela interface. Não chamar esta regressão local de homologação DEV.
+
+## Equipe, auditoria e widget — 07/11/2026
+
+`qa:smoke` também executa `team.mjs` e `widget.mjs` no mesmo cluster novo, com navegação autenticada real. A feature `booking_widget` é incluída somente no plano fictício criado para QA. A rotina de equipe altera e restaura restrições da recepção, prova acesso entre empresas negado e mostra o histórico como Super Admin. A rotina do widget salva pelo formulário, verifica QR carregado, incorpora o script em um documento separado, abre o catálogo real em nova aba, testa texto com HTML literal, isolamento e desativação. Estados e traces continuam privados; resumos em `team-smoke.json`/`widget-smoke.json`. Os sete cenários base permanecem separados desses quatro e três cenários novos. Nenhuma dessas rotinas é homologação oficial, prova de entrega externa ou aprovação comercial.
+
+A incorporação deve ser compatibilizada com a política de conteúdo do site hospedeiro. O runner prova a incorporação em um site QA separado, sem afirmar suporte irrestrito a qualquer CSP/host ou leitura óptica em todos os dispositivos. O widget usa a agenda pública existente; não executa reservas em um iframe autenticado.

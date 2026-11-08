@@ -1,3 +1,4 @@
+import { isolatedQa } from '../common/qa-isolation.js';
 import { ForbiddenException } from '@nestjs/common';
 import { normalizeBrazilianPhone } from './recipient.js';
 
@@ -20,6 +21,7 @@ const uuidPattern =
 export function qaRuntimeEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): QaEnvironment | 'PRODUCTION' | 'UNKNOWN' {
+  if (isolatedQa(env)) return 'DEV';
   try {
     const api = new URL(env.EVOLUTION_WEBHOOK_BASE_URL ?? '');
     const db = new URL(env.DATABASE_URL ?? '');

@@ -168,6 +168,7 @@ describe('GLOBAL WhatsApp test and enable path', () => {
     };
     const db = {
       user: {
+        findUnique:vi.fn().mockResolvedValue({isActive:true,isSuperAdmin:true}),
         findFirst: vi.fn(async () => ({
           phone: '5511999999999',
           email: 'admin@example.test',
@@ -185,6 +186,7 @@ describe('GLOBAL WhatsApp test and enable path', () => {
         update: vi.fn(async ({ data }) => Object.assign(row, data)),
         updateMany: vi.fn(async () => ({ count: 1 })),
       },
+      administrativeAudit:{create:vi.fn()},
       globalCommunicationLog: { create: vi.fn() },
       $transaction: vi.fn(),
     };
@@ -356,6 +358,8 @@ describe('email provider exclusivity', () => {
           }),
         },
         globalCommunicationDelivery: { count: vi.fn(async () => 0) },
+        user:{findUnique:vi.fn().mockResolvedValue({isActive:true,isSuperAdmin:true})},
+        administrativeAudit:{create:vi.fn()},
         globalCommunicationLog: { create: vi.fn() },
         $transaction: vi.fn(),
       };

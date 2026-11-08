@@ -1,3 +1,4 @@
+import { protectConfirmationLink } from '../communication/outbox-capability.js';
 import { assertAvailability } from '../bookings/booking-domain.js';
 import type { Prisma } from '@prisma/client';
 import { entitledWhere } from '../billing/commercial-policy.js';
@@ -10,7 +11,9 @@ export async function queueCustomerEvent(tx:DB,companyId:string,customerId:strin
  const consent=await tx.posMessageConsent.findUnique({where:{customerId_companyId:{customerId,companyId}}});if(!consent||(event==='OP_FOLLOW_UP'&&!consent.marketing))return null;
  const requested=(['EMAIL','WHATSAPP','PUSH']as const).filter(channel=>channel==='EMAIL'?consent.email:channel==='WHATSAPP'?consent.whatsapp:consent.push).filter(channel=>!Array.isArray(variables.__allowedChannels)||variables.__allowedChannels.includes(channel));
  const enabled=await tx.companyCommunicationTemplate.findMany({where:{companyId,event,enabled:true,channel:{in:[...requested]}},select:{channel:true}});if(!enabled.length)return null;
- return tx.globalCommunicationOutbox.upsert({where:{businessKey:`POS:${event}:${key}:${customer.userId}`},create:{scope:'COMPANY',event,businessKey:`POS:${event}:${key}:${customer.userId}`,companyId,userId:customer.userId,variables:{servico:'',valor:'',horario:'',pontos:'',...variables,__customerId:customerId,__channels:enabled.map(x=>x.channel)}},update:{}});
+ const businessKey=`POS:${event}:${key}:${customer.userId}`;
+ const persistedVariables=protectConfirmationLink({servico:'',valor:'',horario:'',pontos:'',...variables,__customerId:customerId,__channels:enabled.map(x=>x.channel)},{businessKey,companyId,userId:customer.userId});
+ return tx.globalCommunicationOutbox.upsert({where:{businessKey},create:{scope:'COMPANY',event,businessKey,companyId,userId:customer.userId,variables:persistedVariables},update:{}});
 }
 export async function saleEvent(tx:DB,sale:Sale,event:string,key:string,extra:Prisma.InputJsonObject={}){if(!sale.customerId)return null;return queueCustomerEvent(tx,sale.companyId,sale.customerId,event,key,{__saleId:sale.id,servico:sale.lines.filter(l=>!l.voidedAt).map(l=>l.name).join(', ').slice(0,500),valor:new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(sale.totalCents/100),horario:new Date().toISOString(),pontos:'',...extra});}
 export async function scheduleFollowups(tx:Prisma.TransactionClient,sale:Sale){if(!sale.customerId)return;const rules=await tx.posServiceFollowup.findMany({where:{companyId:sale.companyId,enabled:true}});for(const l of sale.lines){const rule=rules.find(r=>r.serviceId===l.serviceId);if(!rule||l.voidedAt||!l.completedAt)continue;await tx.posFollowupJob.upsert({where:{lineId_companyId:{lineId:l.id,companyId:sale.companyId}},create:{companyId:sale.companyId,saleId:sale.id,lineId:l.id,customerId:sale.customerId,dueAt:new Date(l.completedAt.getTime()+rule.delayMinutes*60000)},update:{}});}}

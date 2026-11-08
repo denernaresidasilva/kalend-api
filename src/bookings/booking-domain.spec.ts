@@ -38,3 +38,10 @@ describe('booking-domain', () => {
     expect(() => localMinuteToUtc('2026-03-08', 150, 'America/New_York')).toThrow();
   });
 });
+
+it('measures real occupied minutes across daylight saving transitions and midnight', () => {
+  expect(() => assertAvailability(new Date('2026-03-08T06:30:00Z'),120,'America/New_York',[{weekday:0,startMinute:60,endMinute:240}])).toThrow();
+  expect(() => assertAvailability(new Date('2026-03-08T06:30:00Z'),60,'America/New_York',[{weekday:0,startMinute:60,endMinute:240}])).not.toThrow();
+  expect(() => assertAvailability(new Date('2026-11-01T05:30:00Z'),90,'America/New_York',[{weekday:0,startMinute:60,endMinute:120}])).not.toThrow();
+  expect(() => assertAvailability(new Date('2026-11-07T02:30:00Z'),30,'America/Sao_Paulo',[{weekday:5,startMinute:1380,endMinute:1440}])).not.toThrow();
+});

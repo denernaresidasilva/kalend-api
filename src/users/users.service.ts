@@ -1,3 +1,5 @@
+import { assertGrantActor } from '../billing/admin-grant.js';
+import { administrativeAudit } from '../common/administrative-audit.js';
 import {
   BadRequestException,
   ConflictException,
@@ -281,7 +283,7 @@ export class UsersService {
     return { total, active, inactive: total - active, superAdmins, owners, professionals, clients };
   }
 
-  async update(id: string, input: unknown) {
+  async update(id: string, input: unknown, actorId: string) {
     const data = object(input, ['name', 'phone', 'isActive', 'memberships']);
     if (!Object.keys(data).length)
       throw new BadRequestException('Informe ao menos um campo para atualizar.');
@@ -306,6 +308,7 @@ export class UsersService {
 
     await this.prisma.$transaction(
       async (tx) => {
+        await assertGrantActor(tx,actorId);
         const current = await tx.user.findUnique({
           where: { id },
           select: { id: true, isActive: true, isSuperAdmin: true },
@@ -376,6 +379,7 @@ export class UsersService {
             ...(isActive === current.isActive ? {} : { isActive }),
           },
         });
+        await administrativeAudit(tx,actorId,'USER',id,'USER_UPDATED',{changedFields:Object.keys(data).sort(),activeBefore:current.isActive,activeAfter:isActive,...(desiredMemberships?{memberships:desiredMemberships}:{})});
         if (!isActive || shouldDeactivate)
           await tx.authSession.updateMany({
             where: { userId: id, revokedAt: null },
@@ -389,11 +393,12 @@ export class UsersService {
     return result;
   }
 
-  async remove(id: string, input: unknown) {
+  async remove(id: string, input: unknown, actorId: string) {
     const data = object(input, ['confirmationEmail']);
     const confirmationEmail = string(data.confirmationEmail, 'confirmationEmail', 254);
     await this.prisma.$transaction(
       async (tx) => {
+        await assertGrantActor(tx,actorId);
         const user = await tx.user.findUnique({
           where: { id },
           select: { id: true, email: true, isSuperAdmin: true },
@@ -403,6 +408,7 @@ export class UsersService {
           throw new ForbiddenException('Super Admin não pode ser excluído por esta tela.');
         if (confirmationEmail.toLowerCase() !== user.email.toLowerCase())
           throw new BadRequestException('O e-mail de confirmação não corresponde.');
+        await administrativeAudit(tx,actorId,'USER',id,'USER_DEACTIVATED',{confirmed:true});
         const changed = await tx.user.updateMany({
           where: { id, isSuperAdmin: false },
           data: { isActive: false },

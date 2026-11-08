@@ -269,3 +269,12 @@ it('rejects duplicate professional registration without changing existing profil
   await expect(bookings.createProfessional(a.id, { membershipId: a.profiles[0].membershipId, displayName: 'Duplicate' })).rejects.toThrow('já cadastrado');
   expect(await db.professionalProfile.count({ where: { companyId: a.id } })).toBe(count);
 });
+
+it('rejects idempotency key reuse with changed customer, consent or service intent', async () => {
+  const input = payload(), first = await bookings.request(a.slug, input);
+  expect((await bookings.request(a.slug, input)).id).toBe(first.id);
+  await expect(bookings.request(a.slug, { ...input, customer: { ...input.customer, name: 'Different QA' } })).rejects.toThrow('dados diferentes');
+  await expect(bookings.request(a.slug, { ...input, marketingOptIn: true })).rejects.toThrow('dados diferentes');
+  await expect(bookings.request(a.slug, { ...input, items: [{ ...input.items[0], startsAt: new Date(startsAt.getTime()+60000).toISOString() }] })).rejects.toThrow('dados diferentes');
+  expect(await db.bookingRequest.count({ where: { companyId: a.id } })).toBe(1);
+});

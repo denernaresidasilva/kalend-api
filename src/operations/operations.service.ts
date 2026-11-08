@@ -1,3 +1,5 @@
+import {startResourceUse,finishResourceUse} from '../resources/resource-domain.js';
+import { assertCapabilities, type Capability } from '../auth/capabilities.js';
 import{consumeInventory}from'./inventory-domain.js';
 import {creditGiftCard,assertGiftSource,assertGiftSourceRefund,refundGiftCard} from './gift-card-domain.js';
 import { clientBenefits } from './client-subscription-domain.js';
@@ -15,7 +17,7 @@ import { confirmLoyalty, reverseLoyalty } from './loyalty-domain.js';
 import { saleEvent, scheduleFollowups } from './operational-messages.js';
 import { cashBalance, generateCommissions, reconcileCommissions } from './commission-domain.js';
 import { netReceived, terminalSale, totalSale } from './pos-domain.js';
-export type Operator = { companyId: string; userId: string; membershipId: string; role: string };
+export type Operator = { companyId: string; userId: string; membershipId: string; role: string; requiredCapabilities?: Capability[] };
 type Tx = Prisma.TransactionClient;
 const managers = ['OWNER', 'ADMIN'];
 const cashiers = [...managers, 'RECEPTIONIST'];
@@ -33,6 +35,7 @@ export class OperationsService {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${actor.companyId}:operations`}, 0))::text`;
       const member = await tx.membership.findFirst({ where: { id: actor.membershipId, companyId: actor.companyId, userId: actor.userId, role: actor.role as never, isActive: true, company: { isActive: true, administrativeStatus: 'ACTIVE' } } });
       if (!member) throw new ForbiddenException('Vínculo da operação não está mais ativo.');
+      assertCapabilities(member,actor.requiredCapabilities??[]);
       await this.entitlements.current(actor.companyId, tx);
       return work(tx);
     }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 }));
@@ -156,8 +159,8 @@ export class OperationsService {
       } else {
         if (action === 'start' && (!line.professional?.active || !await tx.membership.findFirst({ where: { id: line.professional.membershipId, companyId: actor.companyId, isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }))) throw new ConflictException('Profissional indisponível.');
         if (!line.serviceId) throw new BadRequestException('Somente serviços possuem atendimento.');
-        if (action === 'start' && !line.startedAt) await tx.posSaleLine.update({ where: { id: lineId }, data: { startedAt: new Date() } });
-        if (action === 'complete') { if (!line.startedAt) throw new ConflictException('Inicie o atendimento antes de concluir.'); if (!line.completedAt) await tx.posSaleLine.update({ where: { id: lineId }, data: { completedAt: new Date() } }); }
+        if (action === 'start' && !line.startedAt) {await startResourceUse(tx,actor.companyId,lineId);await tx.posSaleLine.update({ where: { id: lineId }, data: { startedAt: new Date() } });}
+        if (action === 'complete') { if (!line.startedAt) throw new ConflictException('Inicie o atendimento antes de concluir.'); if (!line.completedAt) {await finishResourceUse(tx,actor.companyId,[lineId]);await tx.posSaleLine.update({ where: { id: lineId }, data: { completedAt: new Date() } });} }
       }
       const fresh = await this.sale(tx, actor, sale.id); const pending = fresh.lines.some(l => !l.voidedAt && l.serviceId && !l.completedAt);
       await tx.posSale.update({ where: { id: sale.id }, data: { status: pending ? 'IN_PROGRESS' : 'AWAITING_PAYMENT' } });
@@ -242,6 +245,6 @@ export class OperationsService {
   }
   async cancel(actor: Operator, id: string, input: unknown) {
     const body = object(input, ['reason']); const reason = string(body.reason, 'reason', 1000);
-    return this.change(actor, cashiers, async tx => { const sale = await this.sale(tx, actor, id); if (sale.status === 'CANCELLED') return sale; if (terminalSale(sale.status) || netReceived(sale.payments, sale.refunds) !== 0) throw new ConflictException('Estorne os recebimentos antes de cancelar uma comanda ainda não finalizada.'); await releasePackageUses(tx,actor,id,reason);await tx.posGiftCard.updateMany({where:{companyId:actor.companyId,sourceSaleId:id,status:'PENDING'},data:{status:'CANCELLED'}});await tx.posSale.update({ where: { id }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: actor.userId, cancellationReason: reason } }); await tx.posFollowupJob.updateMany({where:{companyId:actor.companyId,saleId:id,status:'PENDING'},data:{status:'CANCELLED',result:'SALE_CANCELLED'}});await saleEvent(tx,sale,'OP_SALE_CANCELLED',id);await this.audit(tx, actor, 'SALE_CANCELLED', { reason }, id); await this.notify(tx, actor.companyId, sale.lines.flatMap(l => l.professionalId ? [l.professionalId] : [])); return this.sale(tx, actor, id); });
+    return this.change(actor, cashiers, async tx => { const sale = await this.sale(tx, actor, id); if (sale.status === 'CANCELLED') return sale; if (terminalSale(sale.status) || netReceived(sale.payments, sale.refunds) !== 0) throw new ConflictException('Estorne os recebimentos antes de cancelar uma comanda ainda não finalizada.'); await finishResourceUse(tx,actor.companyId,sale.lines.map(l=>l.id));await releasePackageUses(tx,actor,id,reason);await tx.posGiftCard.updateMany({where:{companyId:actor.companyId,sourceSaleId:id,status:'PENDING'},data:{status:'CANCELLED'}});await tx.posSale.update({ where: { id }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: actor.userId, cancellationReason: reason } }); await tx.posFollowupJob.updateMany({where:{companyId:actor.companyId,saleId:id,status:'PENDING'},data:{status:'CANCELLED',result:'SALE_CANCELLED'}});await saleEvent(tx,sale,'OP_SALE_CANCELLED',id);await this.audit(tx, actor, 'SALE_CANCELLED', { reason }, id); await this.notify(tx, actor.companyId, sale.lines.flatMap(l => l.professionalId ? [l.professionalId] : [])); return this.sale(tx, actor, id); });
   }
 }

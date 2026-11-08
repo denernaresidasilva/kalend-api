@@ -162,7 +162,7 @@ describe('commercial entitlement evidence (real Prisma and embedded PGlite Postg
       if (status === 'APPROVED') await transition(p, 'APPROVED');
       const before = await db.payment.findUniqueOrThrow({ where: { id: p.id } });
       const service = new CompaniesService(db as never);
-      await expect(service.remove(companyId, { confirmationName: 'Evidence fixture' }))
+      await expect(service.remove(companyId, { confirmationName: 'Evidence fixture' }, adminId))
         .rejects.toThrow('COMPANY_FINANCIAL_HISTORY_PRESERVED');
       expect(await db.company.count({ where: { id: companyId } })).toBe(1);
       expect(await db.payment.findUnique({ where: { id: p.id } })).toEqual(before);
@@ -193,7 +193,7 @@ describe('commercial entitlement evidence (real Prisma and embedded PGlite Postg
       currentPeriodStart: start, currentPeriodEnd: end,
     } });
     const grant = await db.$transaction((tx) => createAdminGrant(tx, adminId, sub.id, start, end));
-    await expect(new CompaniesService(db as never).remove(companyId, { confirmationName: 'Evidence fixture' }))
+    await expect(new CompaniesService(db as never).remove(companyId, { confirmationName: 'Evidence fixture' }, adminId))
       .rejects.toThrow('COMPANY_FINANCIAL_HISTORY_PRESERVED');
     expect(await db.subscriptionEntitlement.findUnique({ where: { id: grant.id } })).toEqual(grant);
     expect(await db.payment.count({ where: { companyId } })).toBe(0);
@@ -203,7 +203,7 @@ describe('commercial entitlement evidence (real Prisma and embedded PGlite Postg
       companyId, planId, gateway: 'STRIPE', status: 'PENDING', environment: 'SANDBOX',
       externalSubscriptionId: randomUUID(),
     } });
-    await expect(new CompaniesService(db as never).remove(companyId, { confirmationName: 'Evidence fixture' }))
+    await expect(new CompaniesService(db as never).remove(companyId, { confirmationName: 'Evidence fixture' }, adminId))
       .rejects.toThrow('COMPANY_FINANCIAL_HISTORY_PRESERVED');
     expect(await db.subscription.findUnique({ where: { id: sub.id } })).toEqual(sub);
     expect(await db.payment.count({ where: { companyId } })).toBe(0);

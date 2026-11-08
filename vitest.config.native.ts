@@ -5,6 +5,13 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       'test/bookings.native.ts',
+      'test/team-security.native.ts',
+      'test/widget.native.ts',
+      'test/campaigns.native.ts',
+      'test/intelligence.native.ts',
+      'test/reviews.native.ts',
+      'test/resources.native.ts',
+      'test/password-security.native.ts',
       'test/operations.native.ts',
       'test/entitlement-native.native.ts',
       'test/release-access.native.ts',

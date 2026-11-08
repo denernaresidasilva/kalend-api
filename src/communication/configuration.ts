@@ -1,3 +1,4 @@
+import { configurationAudit } from '../common/configuration-audit.js';
 import { evolutionPhone } from './evolution-client.js';
 import { EvolutionService, GLOBAL_EVOLUTION } from './evolution.js';
 import { normalizeSmtp, sameSmtp, smtpTestData } from './smtp-configuration.js';
@@ -275,18 +276,31 @@ export class CommunicationConfiguration {
           message:
             'WhatsApp não conectado. Atualize a conexão antes de habilitar o envio.',
         });
-      await this.db.globalCommunicationProvider.update({
-        where: { provider: 'EVOLUTION' },
-        data: {
-          enabled: d.enabled as boolean | undefined,
-          environment:
-            globalConnection.environment === 'DEV' ? 'SANDBOX' : 'PRODUCTION',
-          revision: { increment: 1 },
+      await this.db.$transaction(
+        async (tx) => {
+          await tx.globalCommunicationProvider.update({
+            where: { provider: 'EVOLUTION' },
+            data: {
+              enabled: d.enabled as boolean | undefined,
+              environment:
+                globalConnection.environment === 'DEV'
+                  ? 'SANDBOX'
+                  : 'PRODUCTION',
+              revision: { increment: 1 },
+            },
+          });
+          await tx.globalCommunicationLog.create({
+            data: { actorId, action: 'PROVIDER_UPDATE_EVOLUTION' },
+          });
+          await configurationAudit(tx, actorId, 'communication', p, {
+            changedFields: Object.keys(d),
+            enabledRequested: typeof d.enabled === 'boolean' ? d.enabled : null,
+            environment:
+              globalConnection.environment === 'DEV' ? 'SANDBOX' : 'PRODUCTION',
+          });
         },
-      });
-      await this.db.globalCommunicationLog.create({
-        data: { actorId, action: 'PROVIDER_UPDATE_EVOLUTION' },
-      });
+        { isolationLevel: 'Serializable' },
+      );
       return (await this.list()).find((row) => row.provider === 'EVOLUTION');
     }
 
@@ -428,6 +442,15 @@ export class CommunicationConfiguration {
           });
         await tx.globalCommunicationLog.create({
           data: { actorId, action: `PROVIDER_UPDATE_${p}` },
+        });
+        await configurationAudit(tx, actorId, 'communication', p, {
+          changedFields: Object.keys(d),
+          secretFieldsChanged:
+            d.secrets && typeof d.secrets === 'object'
+              ? Object.keys(d.secrets)
+              : [],
+          environment,
+          enabledRequested: typeof d.enabled === 'boolean' ? d.enabled : null,
         });
       },
       { isolationLevel: 'Serializable' },

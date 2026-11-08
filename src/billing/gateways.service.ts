@@ -1,3 +1,5 @@
+import { configurationAudit } from '../common/configuration-audit.js';
+import { assertGrantActor } from './admin-grant.js';
 import { Inject } from '@nestjs/common';
 import {
   BadRequestException,
@@ -57,7 +59,7 @@ export class GatewaysService {
       webhookPath: `/webhooks/${gateway.toLowerCase().replaceAll('_', '-')}`,
     };
   }
-  async update(value: string, input: unknown) {
+  async update(value: string, input: unknown, actorId: string) {
     const gateway = gatewayName(value);
     const data = object(input, [
       'enabled',
@@ -173,41 +175,46 @@ export class GatewaysService {
           ? ('PENDING_VALIDATION' as const)
           : ('NOT_CONFIGURED' as const),
     };
-    if (old) {
-      const update = async (
-        tx: Pick<PrismaService, 'payment' | 'gatewayConfiguration'>,
-      ) => {
-        if (
-          environment !== old.environment &&
-          (await tx.payment.count({
-            where: { gateway, environment: old.environment },
-          }))
-        )
-          throw new BadRequestException(
-            'GATEWAY_HAS_FINANCIAL_HISTORY_USE_DEDICATED_ENVIRONMENT',
-          );
-        return tx.gatewayConfiguration.updateMany({
-          where: { gateway, updatedAt: old.updatedAt },
-          data: write,
+    await this.prisma.$transaction(
+      async (tx) => {
+        await assertGrantActor(tx, actorId);
+        if (old) {
+          if (
+            environment !== old.environment &&
+            (await tx.payment.count({
+              where: { gateway, environment: old.environment },
+            }))
+          )
+            throw new BadRequestException(
+              'GATEWAY_HAS_FINANCIAL_HISTORY_USE_DEDICATED_ENVIRONMENT',
+            );
+          const updated = await tx.gatewayConfiguration.updateMany({
+            where: { gateway, updatedAt: old.updatedAt },
+            data: write,
+          });
+          if (!updated.count)
+            throw new ConflictException('GATEWAY_CONFIGURATION_CHANGED');
+        } else {
+          try {
+            await tx.gatewayConfiguration.create({
+              data: { gateway, ...write },
+            });
+          } catch {
+            throw new ConflictException('GATEWAY_CONFIGURATION_CHANGED');
+          }
+        }
+        await configurationAudit(tx, actorId, 'gateway', gateway, {
+          changedFields: Object.keys(data),
+          environment,
+          enabledRequested:
+            typeof data.enabled === 'boolean' ? data.enabled : null,
+          credentialsChanged: data.credentials !== undefined,
+          webhookSecretChanged: data.webhookSecret !== undefined,
+          recurringCredentialsChanged: data.recurringCredentials !== undefined,
         });
-      };
-      const updated =
-        environment !== old.environment
-          ? await this.prisma.$transaction(update, {
-              isolationLevel: 'Serializable',
-            })
-          : await update(this.prisma);
-      if (!updated.count)
-        throw new ConflictException('GATEWAY_CONFIGURATION_CHANGED');
-    } else {
-      try {
-        await this.prisma.gatewayConfiguration.create({
-          data: { gateway, ...write },
-        });
-      } catch {
-        throw new ConflictException('GATEWAY_CONFIGURATION_CHANGED');
-      }
-    }
+      },
+      { isolationLevel: 'Serializable' },
+    );
     return this.get(gateway);
   }
   async context(gateway: Gateway, requireEnabled = true) {

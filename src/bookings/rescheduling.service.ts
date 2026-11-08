@@ -1,3 +1,4 @@
+import {resourceLock,assertResources,reserveResources} from '../resources/resource-domain.js';
 import {
   BadRequestException,
   ConflictException,
@@ -48,6 +49,7 @@ export class ReschedulingService {
       actor,
       ['OWNER', 'ADMIN', 'RECEPTIONIST'],
       async (tx) => {
+        await resourceLock(tx,actor.companyId);
         const previous = await tx.bookingScheduleChange.findUnique({
           where: {
             companyId_idempotencyKey: {
@@ -151,6 +153,7 @@ export class ReschedulingService {
             select: { startsAt: true, endsAt: true },
           });
           assertNoOverlap(item.startsAt, endsAt, conflicts);
+          await assertResources(tx,actor.companyId,{id:original.id,serviceId:original.serviceId,startsAt:item.startsAt,endsAt},request.items.map(i=>i.id));
           intervals.push({ ...item, endsAt });
         }
         assertItemsDoNotOverlap(intervals);
@@ -196,6 +199,7 @@ export class ReschedulingService {
               endsAt: i.endsAt,
             },
           });
+        await reserveResources(tx,actor.companyId,requestId);
         const change = await tx.bookingScheduleChange.create({
           data: {
             companyId: actor.companyId,

@@ -338,7 +338,8 @@ export class ConfirmationsService {
       if (r.confirmation?.events.some((e) => e.type === 'RESCHEDULED'))
         counts.rescheduled++;
     }
-    return { counts, requests, truncated: requests.length === 200 };
+    const { timezone } = await this.db.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { timezone: true } });
+    return { timezone, counts, requests, truncated: requests.length === 200 };
   }
   async review(actor: Operator, id: string, input: unknown) {
     const b = object(input, ['type', 'reason', 'idempotencyKey']),

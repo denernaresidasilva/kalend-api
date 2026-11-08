@@ -20,6 +20,9 @@ function setup(existing = false) {
     yearlyPriceCents: 10000,
   };
   const db = {
+    sharedResource: {count:vi.fn().mockResolvedValue(0)}, verifiedReview: {count: vi.fn().mockResolvedValue(0)}, businessExpense:{count:vi.fn().mockResolvedValue(0)},
+    bookingAttribution:{count:vi.fn().mockResolvedValue(0)},
+    administrativeAudit:{create:vi.fn().mockResolvedValue({})},
     subscriptionEntitlement: { create: vi.fn(), count: vi.fn().mockResolvedValue(0) },
     posPackageDefinition: { count: vi.fn().mockResolvedValue(0) },
     aiToolAudit: { count: vi.fn().mockResolvedValue(0) },
@@ -171,7 +174,7 @@ describe('manual company', () => {
   it('administrative disable/enable is explicit and cancellation does not imply administrative disable', async () => {
     const { service, db } = setup();
     db.company.findUnique.mockResolvedValue({ id: 'company' });
-    await service.update('company', { status: 'SUSPENDED' });
+    await service.update('company', { status: 'SUSPENDED' }, 'admin');
     expect(db.company.update).toHaveBeenLastCalledWith({
       where: { id: 'company' },
       data: {
@@ -180,12 +183,12 @@ describe('manual company', () => {
         administrativeStatus: 'DISABLED',
       },
     });
-    await service.update('company', { administrativeStatus: 'ACTIVE' });
+    await service.update('company', { administrativeStatus: 'ACTIVE' }, 'admin');
     expect(db.company.update).toHaveBeenLastCalledWith({
       where: { id: 'company' },
       data: { administrativeStatus: 'ACTIVE', isActive: false },
     });
-    await service.update('company', { status: 'CANCELED' });
+    await service.update('company', { status: 'CANCELED' }, 'admin');
     expect(db.company.update).toHaveBeenLastCalledWith({
       where: { id: 'company' },
       data: { status: 'CANCELED', isActive: false },
@@ -194,11 +197,9 @@ describe('manual company', () => {
   it('updates company fields, owner membership and the current plan transactionally', async () => {
     const { service, db } = setup();
     db.company.findUnique.mockResolvedValue({ id: 'company' });
-    db.user.findUnique.mockResolvedValue({
-      id: 'new-owner',
-      isActive: true,
-      isSuperAdmin: false,
-    });
+    db.user.findUnique.mockImplementation(async ({where}) => where.id === 'admin'
+      ? {id:'admin',isActive:true,isSuperAdmin:true}
+      : {id:'new-owner',isActive:true,isSuperAdmin:false});
     const result = await service.update('company', {
       name: 'Nome atualizado',
       slug: 'novo-slug',
@@ -206,7 +207,7 @@ describe('manual company', () => {
       status: 'ACTIVE',
       ownerEmail: 'new@example.test',
       planId,
-    });
+    }, 'admin');
     expect(db.$transaction).toHaveBeenCalledOnce();
     expect(db.company.update).toHaveBeenCalledWith({
       where: { id: 'company' },
@@ -241,14 +242,14 @@ describe('manual company', () => {
       isActive: true,
       isSuperAdmin: true,
     });
-    await expect(service.update('company', { ownerEmail: 'admin@example.test' }))
+    await expect(service.update('company', { ownerEmail: 'admin@example.test' }, 'admin'))
       .rejects.toThrow('não seja Super Admin');
     expect(db.$transaction).toHaveBeenCalledOnce();
     expect(db.membership.updateMany).not.toHaveBeenCalled();
   });
   it('requires an existing company before editing', async () => {
     const { service, db } = setup();
-    await expect(service.update('missing', { name: 'Atualizada' }))
+    await expect(service.update('missing', { name: 'Atualizada' }, 'admin'))
       .rejects.toThrow('Empresa não encontrada');
     expect(db.company.update).not.toHaveBeenCalled();
   });
@@ -256,7 +257,7 @@ describe('manual company', () => {
     const { service, db } = setup();
     db.company.findUnique.mockResolvedValue({ id: 'company' });
     db.subscription.findFirst.mockResolvedValue({ id: 'sub', status: 'ACTIVE' });
-    await expect(service.update('company', { planId }))
+    await expect(service.update('company', { planId }, 'admin'))
       .rejects.toThrow('gestão de assinaturas');
     expect(db.subscription.update).not.toHaveBeenCalled();
   });
@@ -270,7 +271,7 @@ describe('manual company', () => {
       db[model].count.mockResolvedValue(1);
       const remove = vi.fn();
       const service = new CompaniesService(db as unknown as PrismaService, { remove } as unknown as EvolutionService);
-      await expect(service.remove('company', { confirmationName: 'QA Empresa' }))
+      await expect(service.remove('company', { confirmationName: 'QA Empresa' }, 'admin'))
         .rejects.toThrow('COMPANY_FINANCIAL_HISTORY_PRESERVED');
       expect(remove).not.toHaveBeenCalled();
       expect(db.company.delete).not.toHaveBeenCalled();
@@ -281,7 +282,7 @@ describe('manual company', () => {
     const { db, service } = setup();
     db.company.findUnique.mockResolvedValue({ id: 'company', name: 'QA Empresa', evolutionConnection: null });
     db.payment.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
-    await expect(service.remove('company', { confirmationName: 'QA Empresa' }))
+    await expect(service.remove('company', { confirmationName: 'QA Empresa' }, 'admin'))
       .rejects.toThrow('COMPANY_FINANCIAL_HISTORY_PRESERVED');
     expect(db.company.delete).not.toHaveBeenCalled();
     expect(db.webhookEvent.deleteMany).not.toHaveBeenCalled();
@@ -289,7 +290,7 @@ describe('manual company', () => {
   it('requires an exact company-name confirmation and never deletes before it matches', async () => {
     const { service, db } = setup();
     db.company.findUnique.mockResolvedValue({ id: 'company', name: 'QA Empresa', evolutionConnection: null });
-    await expect(service.remove('company', { confirmationName: 'qa empresa' }))
+    await expect(service.remove('company', { confirmationName: 'qa empresa' }, 'admin'))
       .rejects.toThrow('não corresponde');
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(db.company.delete).not.toHaveBeenCalled();
@@ -299,7 +300,7 @@ describe('manual company', () => {
     db.company.findUnique.mockResolvedValue({ id: 'company', name: 'QA Empresa', evolutionConnection: null });
     db.globalCommunicationOutbox.findMany.mockResolvedValue([{ id: 'outbox-a' }]);
     db.globalCommunicationDelivery.findMany.mockResolvedValue([{ id: 'delivery-a' }]);
-    await expect(service.remove('company', { confirmationName: 'QA Empresa' }))
+    await expect(service.remove('company', { confirmationName: 'QA Empresa' }, 'admin'))
       .resolves.toEqual({ deleted: true, companyId: 'company' });
     expect(db.globalCommunicationLog.deleteMany).toHaveBeenCalledWith({
       where: { OR: [{ outboxId: { in: ['outbox-a'] } }, { deliveryId: { in: ['delivery-a'] } }] },
@@ -316,7 +317,7 @@ describe('manual company', () => {
     db.membership.findMany.mockResolvedValue([{ userId: 'owner' }]);
     db.user.findMany.mockResolvedValue([{ id: 'owner' }]);
 
-    await service.remove('company', { confirmationName: 'QA Empresa' });
+    await service.remove('company', { confirmationName: 'QA Empresa' }, 'admin');
 
     expect(db.user.findMany).toHaveBeenCalledWith({
       where: {
@@ -350,7 +351,7 @@ describe('manual company', () => {
     db.company.findUnique.mockResolvedValue({ id: 'company', name: 'QA Empresa', evolutionConnection: null });
     db.membership.findMany.mockResolvedValue([{ userId: 'shared-user' }]);
 
-    await service.remove('company', { confirmationName: 'QA Empresa' });
+    await service.remove('company', { confirmationName: 'QA Empresa' }, 'admin');
 
     expect(db.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
@@ -367,7 +368,7 @@ describe('manual company', () => {
     db.company.findUnique.mockResolvedValue({ id: 'company', name: 'QA Empresa', evolutionConnection: null });
     db.membership.findMany.mockResolvedValue([{ userId: 'super-admin' }]);
 
-    await service.remove('company', { confirmationName: 'QA Empresa' });
+    await service.remove('company', { confirmationName: 'QA Empresa' }, 'admin');
 
     expect(db.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ isSuperAdmin: false }),
@@ -384,7 +385,7 @@ describe('manual company', () => {
     const service = new CompaniesService(db as unknown as PrismaService, {
       remove: vi.fn().mockRejectedValue(new Error('provider failed')),
     } as unknown as EvolutionService);
-    await expect(service.remove('company', { confirmationName: 'QA Empresa' })).rejects.toThrow('provider failed');
+    await expect(service.remove('company', { confirmationName: 'QA Empresa' }, 'admin')).rejects.toThrow('provider failed');
     expect(db.$transaction).not.toHaveBeenCalled();
   });
   it('refuses a GLOBAL Evolution link and never calls the global connection cleanup', async () => {
@@ -397,7 +398,7 @@ describe('manual company', () => {
     const service = new CompaniesService(db as unknown as PrismaService, {
       remove,
     } as unknown as EvolutionService);
-    await expect(service.remove('company', { confirmationName: 'QA Empresa' }))
+    await expect(service.remove('company', { confirmationName: 'QA Empresa' }, 'admin'))
       .rejects.toThrow('não corresponde');
     expect(remove).not.toHaveBeenCalled();
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -411,7 +412,7 @@ describe('manual company', () => {
     const service = new CompaniesService(db as unknown as PrismaService, {
       remove: vi.fn().mockResolvedValue({ status: 'DELETING', prepared: true }),
     } as unknown as EvolutionService);
-    await expect(service.remove('company', { confirmationName: 'QA Empresa' }))
+    await expect(service.remove('company', { confirmationName: 'QA Empresa' }, 'admin'))
       .rejects.toThrow('confirmar a remoção segura');
     expect(db.$transaction).not.toHaveBeenCalled();
   });
@@ -425,7 +426,7 @@ describe('manual company', () => {
     const service = new CompaniesService(db as unknown as PrismaService, {
       remove,
     } as unknown as EvolutionService);
-    await expect(service.remove('company', { confirmationName: 'QA Empresa' }))
+    await expect(service.remove('company', { confirmationName: 'QA Empresa' }, 'admin'))
       .resolves.toMatchObject({ deleted: true, companyId: 'company' });
     expect(remove).toHaveBeenCalledWith('company');
     expect(db.evolutionConnection.findUnique).toHaveBeenCalledWith({
@@ -437,7 +438,7 @@ describe('manual company', () => {
     const { service, db } = setup();
     db.company.findUnique.mockResolvedValue({ id: 'company', name: 'QA Empresa', evolutionConnection: null });
     db.company.delete.mockRejectedValue(new Error('database failure'));
-    await expect(service.remove('company', { confirmationName: 'QA Empresa' })).rejects.toThrow('database failure');
+    await expect(service.remove('company', { confirmationName: 'QA Empresa' }, 'admin')).rejects.toThrow('database failure');
     expect(db.$transaction).toHaveBeenCalledOnce();
   });
   it.each([

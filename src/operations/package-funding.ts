@@ -7,6 +7,39 @@ export type CashSale = {
   payments: Array<{ amountCents: number }>;
   refunds: Array<{ amountCents: number }>;
 };
+/** Same economic basis for commissions, loyalty and management reports. */
+export function fundedUseValue(
+  u: {
+    status: string;
+    allocatedCents: number;
+    session: {
+      wallet: {
+        status: string;
+        expiresAt: Date;
+        sourceSale: {
+          totalCents: number;
+          payments: Array<{ amountCents: number }>;
+          refunds: Array<{ amountCents: number }>;
+        };
+      };
+    };
+  },
+  now = new Date(),
+) {
+  const wallet = u.session.wallet,
+    source = wallet.sourceSale,
+    settled = Math.min(
+      source.totalCents,
+      Math.max(0, netReceived(source.payments, source.refunds)),
+    );
+  return u.status === 'REVERSED' ||
+    (u.status === 'RESERVED' &&
+      (wallet.status !== 'ACTIVE' || wallet.expiresAt <= now))
+    ? 0
+    : source.totalCents
+      ? proportionFloor(u.allocatedCents, settled, source.totalCents)
+      : 0;
+}
 export async function packageFunding(
   tx: Pick<Prisma.TransactionClient, 'posPackageUse'>,
   companyId: string,
@@ -28,19 +61,7 @@ export async function packageFunding(
   });
   return new Map(
     uses.map((u) => {
-      const wallet = u.session.wallet,
-        source = wallet.sourceSale,
-        settled = Math.min(
-          source.totalCents,
-          Math.max(0, netReceived(source.payments, source.refunds)),
-        );
-      const value =
-        u.status === 'RESERVED' &&
-        (wallet.status !== 'ACTIVE' || wallet.expiresAt <= new Date())
-          ? 0
-          : source.totalCents
-            ? proportionFloor(u.allocatedCents, settled, source.totalCents)
-            : 0;
+      const value = fundedUseValue(u);
       return [
         u.lineId,
         { valueCents: value, originalCents: u.allocatedCents, useId: u.id },

@@ -42,6 +42,7 @@ const identitySelect = {
   isSuperAdmin: true,
 } as const;
 const membershipSelect = {
+  restrictedCapabilities: true,
   id: true,
   role: true,
   isActive: true,
@@ -51,6 +52,7 @@ const membershipSelect = {
       id: true,
       name: true,
       slug: true,
+      timezone: true,
       status: true,
       isActive: true,
       administrativeStatus: true,
@@ -494,6 +496,7 @@ export class AuthService {
       memberships: available.map((m) => ({
         id: m.id,
         role: m.role,
+        restrictedCapabilities: m.restrictedCapabilities,
         company: m.company,
       })),
       selectedCompanyId: selected?.companyId ?? null,

@@ -1,3 +1,6 @@
+import { PasswordSecurityService } from '../auth/password-security.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { maintain } from './maintenance.js';
 import { ClientSubscriptionsService } from '../operations/client-subscriptions.service.js';
 import { ConfirmationsService } from '../bookings/confirmations.service.js';
 import { WaitlistService } from '../bookings/waitlist.service.js';
@@ -20,6 +23,8 @@ if (process.env.COMMUNICATION_SCHEDULER_ENABLED !== 'true') {
       abortOnError: false,
     });
     try {
+      const maintenance = await maintain(app.get(PrismaService));
+      const recovery = await app.get(PasswordSecurityService).dispatch();
       const inboxCleanup = await app.get(NotificationsService).cleanup();
       const commercial = await app.get(LifecycleService).reconcile();
       await app.get(GlobalPush).cleanup();
@@ -30,7 +35,7 @@ if (process.env.COMMUNICATION_SCHEDULER_ENABLED !== 'true') {
       const temporal = await app.get(CommunicationEngine).temporal();
       const inbox = await app.get(NotificationsService).ingest();
       console.log(
-        JSON.stringify({ commercial, temporal, operational, waitlist, confirmations, clientSubscriptions, inbox, inboxCleanup }),
+        JSON.stringify({ maintenance, recovery, commercial, temporal, operational, waitlist, confirmations, clientSubscriptions, inbox, inboxCleanup }),
       );
     } finally {
       await app.close();

@@ -1,3 +1,11 @@
+import {ResourcesModule} from './resources/resources.module.js';
+import {ReviewsModule} from './reviews/reviews.module.js';
+import {IntelligenceModule} from './intelligence/intelligence.module.js';
+import {CampaignsModule} from './campaigns/campaigns.module.js';
+import { WidgetModule } from './widget/widget.module.js';
+import { AdministrativeAuditModule } from './common/administrative-audit.module.js';
+import { TeamModule } from './team/team.module.js';
+import { PasswordSecurityModule } from './auth/password-security.module.js';
 import { AssistantModule } from './assistant/assistant.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { CommunicationModule } from './communication/communication.module.js';
@@ -19,6 +27,14 @@ import { BookingsModule } from './bookings/bookings.module.js';
 
 @Module({
   imports: [
+    AdministrativeAuditModule,
+    CampaignsModule,
+    IntelligenceModule,
+    ReviewsModule,
+    ResourcesModule,
+    WidgetModule,
+    TeamModule,
+    PasswordSecurityModule,
     AssistantModule,
     PrismaModule,
     NotificationsModule,

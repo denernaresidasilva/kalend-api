@@ -1,3 +1,4 @@
+import { administrativeAudit } from '../common/administrative-audit.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import { assertGrantActor, createAdminGrant } from '../billing/admin-grant.js';
 import { randomUUID } from 'node:crypto';
@@ -302,6 +303,7 @@ export class CompaniesService {
           },
         });
 
+        await administrativeAudit(tx,actorId,'COMPANY',company.id,'COMPANY_CREATED',{trial:startWithTrial,planId:input.planId},company.id);
         if (!startWithTrial) await createAdminGrant(tx, actorId, subscription.id, currentPeriodStart!, currentPeriodEnd!, input.adminGraceDays);
         else if (input.adminGraceDays !== undefined && input.adminGraceDays !== 0)
           throw new BadRequestException('TRIAL_ADMIN_GRACE_NOT_ALLOWED');
@@ -492,7 +494,7 @@ export class CompaniesService {
     });
   }
 
-  async update(id: string, input: unknown) {
+  async update(id: string, input: unknown, actorId: string) {
     const data = object(input, [
       'name',
       'slug',
@@ -562,6 +564,7 @@ export class CompaniesService {
 
     try {
       await this.prisma.$transaction(async (tx) => {
+        await assertGrantActor(tx,actorId);
         const company = await tx.company.findUnique({
           where: { id },
           select: { id: true, status: true },
@@ -569,7 +572,10 @@ export class CompaniesService {
         if (!company) throw new NotFoundException('Empresa não encontrada.');
         if (data.administrativeStatus === 'ACTIVE' && data.status === undefined) update.isActive = ['ACTIVE', 'TRIAL'].includes(company.status);
 
+        let ownerChange: Prisma.InputJsonObject | undefined;
+        let planChange: Prisma.InputJsonObject | undefined;
         if (ownerEmail) {
+          const beforeOwners=await tx.membership.findMany({where:{companyId:id,role:'OWNER',isActive:true},select:{userId:true}});
           const owner = await tx.user.findUnique({
             where: { email: ownerEmail },
             select: { id: true, isActive: true, isSuperAdmin: true },
@@ -578,6 +584,7 @@ export class CompaniesService {
             throw new BadRequestException(
               'O responsável deve ser um usuário ativo existente que não seja Super Admin.',
             );
+          ownerChange={beforeOwnerIds:beforeOwners.map(m=>m.userId),afterOwnerId:owner.id};
           await tx.membership.updateMany({
             where: { companyId: id, role: 'OWNER', userId: { not: owner.id } },
             data: { role: 'ADMIN' },
@@ -604,7 +611,7 @@ export class CompaniesService {
           const subscription = await tx.subscription.findFirst({
             where: { companyId: id },
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            select: { id: true, status: true },
+            select: { id: true, status: true, planId:true },
           });
           if (!subscription)
             throw new ConflictException(
@@ -614,6 +621,7 @@ export class CompaniesService {
             throw new ConflictException(
               'Altere o plano de assinaturas fora de teste pela gestão de assinaturas.',
             );
+          planChange={beforePlanId:subscription.planId??null,afterPlanId:planId};
           await tx.subscription.update({
             where: { id: subscription.id },
             data: { planId },
@@ -622,6 +630,7 @@ export class CompaniesService {
 
         if (Object.keys(update).length)
           await tx.company.update({ where: { id }, data: update });
+        await administrativeAudit(tx,actorId,'COMPANY',id,'COMPANY_UPDATED',{changedFields:Object.keys(data).sort(),statusBefore:company.status,statusAfter:update.status??company.status,...(ownerChange?{ownerChange}:{}),...(planChange?{planChange}:{})},id);
       });
     } catch (error) {
       if (
@@ -638,10 +647,14 @@ export class CompaniesService {
   }
 
   private async assertNoFinancialHistory(
-    db: Pick<Prisma.TransactionClient, 'payment' | 'webhookEvent' | 'subscriptionEntitlement' | 'subscription' | 'posSale' | 'posCashSession' | 'posProduct' | 'posCoupon' | 'posLoyaltyCard' | 'waitlistEntry' | 'bookingConfirmation' | 'bookingDepositPolicy' | 'aiToolAudit' | 'posPackageDefinition'>,
+    db: Pick<Prisma.TransactionClient, 'payment' | 'webhookEvent' | 'subscriptionEntitlement' | 'subscription' | 'posSale' | 'posCashSession' | 'posProduct' | 'posCoupon' | 'posLoyaltyCard' | 'waitlistEntry' | 'bookingConfirmation' | 'bookingDepositPolicy' | 'aiToolAudit' | 'posPackageDefinition' | 'bookingAttribution' | 'businessExpense' | 'verifiedReview' | 'sharedResource'>,
     companyId: string,
   ) {
     const counts = await Promise.all([
+      db.sharedResource.count({where:{companyId}}),
+      db.verifiedReview.count({where:{companyId}}),
+      db.businessExpense.count({where:{companyId}}),
+      db.bookingAttribution.count({where:{companyId}}),
       db.posPackageDefinition.count({ where: { companyId } }),
       db.aiToolAudit.count({ where: { companyId } }),
       db.bookingDepositPolicy.count({ where: { companyId } }),
@@ -661,12 +674,13 @@ export class CompaniesService {
       throw new ConflictException('COMPANY_FINANCIAL_HISTORY_PRESERVED');
   }
 
-  async remove(id: string, input: unknown) {
+  async remove(id: string, input: unknown, actorId: string) {
     const data = object(input, ['confirmationName']);
     const confirmationName = data.confirmationName;
     if (typeof confirmationName !== 'string')
       throw new BadRequestException('Confirme o nome da empresa para excluir.');
 
+    await assertGrantActor(this.prisma,actorId);
     const company = await this.prisma.company.findUnique({
       where: { id },
       select: {
@@ -734,6 +748,8 @@ export class CompaniesService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      await assertGrantActor(tx,actorId);
+      await administrativeAudit(tx,actorId,'COMPANY',id,'COMPANY_DELETED',{confirmed:true},id);
       await this.assertNoFinancialHistory(tx, id);
       // Keep the affected identities before the company cascade removes memberships.
       const companyMemberships = await tx.membership.findMany({

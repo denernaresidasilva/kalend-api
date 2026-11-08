@@ -1,3 +1,6 @@
+import {resourceLock,resourceIds,resourceCalendar,assertResources,reserveResources} from '../resources/resource-domain.js';
+import {parseAttribution,recordAttribution} from '../campaigns/attribution.js';
+import { createHash } from 'node:crypto';
 import { clientBenefits } from '../operations/client-subscription-domain.js';
 import { proportionFloor } from '../operations/pos-domain.js';
 import { cancelBookingInTx } from './booking-cancellation.js';
@@ -70,15 +73,21 @@ export class BookingsService {
     const endBound = new Date(`${dateValue}T23:59:59.999Z`);
     endBound.setUTCHours(endBound.getUTCHours() + 15);
     const occupied = await this.prisma.bookingRequestItem.findMany({ where: { companyId: company.id, startsAt: { lt: endBound }, endsAt: { gt: startBound }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { professionalId: true, startsAt: true, endsAt: true } });
+    const resourceIdsForService=await resourceIds(this.prisma,company.id,serviceId),resources=await resourceCalendar(this.prisma,company.id,resourceIdsForService,startBound,endBound);
     return { date: dateValue, timezone: company.timezone, professionals: service.professionalLinks.map(({ professional }) => {
       const slots: string[] = [];
       for (const window of professional.availability) {
         for (let minute = window.startMinute; minute + service.durationMinutes <= window.endMinute; minute += 30) {
-          const candidate = localMinuteToUtc(dateValue, minute, company.timezone);
+          let candidate: Date;
+          try { candidate = localMinuteToUtc(dateValue, minute, company.timezone); }
+          catch (error) { if (error instanceof ConflictException) continue; throw error; }
           if (candidate <= new Date()) continue;
+          try { assertAvailability(candidate, service.durationMinutes, company.timezone, [{ weekday, startMinute: window.startMinute, endMinute: window.endMinute }]); }
+          catch (error) { if (error instanceof ConflictException) continue; throw error; }
           const end = new Date(candidate.getTime() + service.durationMinutes * 60_000);
           const local = wallClock(candidate, company.timezone);
           if (local.weekday !== weekday || occupied.some((item) => item.professionalId === professional.id && candidate < item.endsAt && end > item.startsAt)) continue;
+          if(resources.unavailable||resources.intervals.some(i=>candidate<i.endsAt&&end>i.startsAt))continue;
           slots.push(candidate.toISOString());
         }
       }
@@ -88,7 +97,7 @@ export class BookingsService {
 
   async request(slug: string, input: unknown, retry = 0, authenticatedUserId?: string): Promise<PublicBookingRequest> {
     const company = await this.publicCompany(slug);
-    const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId']);
+    const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId', 'attribution']);
     const idempotencyKey = string(body.idempotencyKey, 'idempotencyKey', 80);
     if (!/^[0-9a-f-]{36}$/i.test(idempotencyKey)) throw new BadRequestException('Chave de solicitação inválida.');
     if (body.termsAccepted !== true) throw new BadRequestException('Aceite os termos e o aviso de privacidade para continuar.');
@@ -103,16 +112,25 @@ export class BookingsService {
     const phone = normalizePhone(string(customerInput.phone, 'phone', 32));
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 8) throw new BadRequestException('Selecione de um a oito serviços.');
 
-    const existing = await this.prisma.bookingRequest.findUnique({ where: { companyId_idempotencyKey: { companyId: company.id, idempotencyKey } }, select: publicRequestSelect });
-    if (existing) return existing;
     const requested = body.items.map((raw) => {
       const item = object(raw, ['serviceId', 'professionalId', 'startsAt']);
       return { serviceId: uuid(item.serviceId), professionalId: uuid(item.professionalId), startsAt: parseInstant(item.startsAt) };
     });
+    const attribution=parseAttribution(body.attribution);
+    const requestHash = createHash('sha256').update(JSON.stringify({ ...(attribution?{attribution}:{}), name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
+    const replaySelect = { ...publicRequestSelect, requestHash: true } as const;
+    const replay = (row: Prisma.BookingRequestGetPayload<{ select: typeof replaySelect }>): PublicBookingRequest => {
+      if (row.requestHash !== requestHash) throw new ConflictException('Chave de solicitação já utilizada com dados diferentes. Envie uma nova solicitação.');
+      const { requestHash: _hash, ...result } = row;
+      return result;
+    };
+    const existing = await this.prisma.bookingRequest.findUnique({ where: { companyId_idempotencyKey: { companyId: company.id, idempotencyKey } }, select: replaySelect });
+    if (existing) return replay(existing);
     const clientIntervals: Array<{ professionalId: string; startsAt: Date; endsAt: Date }> = [];
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await resourceLock(tx,company.id);
         const profiles: RequestedItem[] = [];
         for (const item of requested) {
           const service = await tx.service.findFirst({ where: { id: item.serviceId, companyId: company.id, active: true, public: true, professionalLinks: { some: { professionalId: item.professionalId, professional: { active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } } } } }, select: { id: true, name: true, durationMinutes: true, priceCents: true } });
@@ -139,6 +157,7 @@ export class BookingsService {
         ].sort();
         for (const lockKey of lockKeys) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
         for (const item of profiles) {
+          await assertResources(tx,company.id,item);
           const conflicts = await tx.bookingRequestItem.findMany({ where: { companyId: company.id, professionalId: item.professionalId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
           assertNoOverlap(item.startsAt, item.endsAt, conflicts);
           const customerConflicts = await tx.bookingRequestItem.findMany({ where: { companyId: company.id, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { customerId: customer.id, OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
@@ -146,7 +165,9 @@ export class BookingsService {
         }
         const opportunity=opportunityId?await validateWaitlistConversion(tx,company.id,customer.id,opportunityId,profiles):null;
         const consentedAt = new Date();
-        const created = await tx.bookingRequest.create({ data: { companyId: company.id, customerId: customer.id, idempotencyKey, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
+        const created = await tx.bookingRequest.create({ data: { companyId: company.id, customerId: customer.id, idempotencyKey, requestHash, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
+        await reserveResources(tx,company.id,created.id);
+        await recordAttribution(tx,this.entitlements,company.id,created.id,attribution);
         if(opportunity)await tx.waitlistOpportunity.update({where:{id:opportunity.id},data:{status:'REQUESTED',requestId:created.id}});
         const recipients = await tx.membership.findMany({ where: { companyId: company.id, isActive: true, role: { in: ['OWNER', 'ADMIN', 'RECEPTIONIST'] } }, select: { userId: true, role: true } });
         if (recipients.length) await tx.notification.createMany({ data: recipients.map(({ userId, role }) => ({ userId, companyId: company.id, sourceKey: `booking-request:${created.id}`, type: 'BOOKING_REQUESTED', title: 'Nova solicitação de agendamento', message: 'Uma nova solicitação de agendamento aguarda análise.', actionUrl: role === 'RECEPTIONIST' ? '/painel/recepcionista' : '/painel/proprietario', actionLabel: 'Ver solicitação' })), skipDuplicates: true });
@@ -156,8 +177,8 @@ export class BookingsService {
       }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 });
     } catch (error) {
       if (isUniqueConflict(error)) {
-        const duplicate = await this.prisma.bookingRequest.findUnique({ where: { companyId_idempotencyKey: { companyId: company.id, idempotencyKey } }, select: publicRequestSelect });
-        if (duplicate) return duplicate;
+        const duplicate = await this.prisma.bookingRequest.findUnique({ where: { companyId_idempotencyKey: { companyId: company.id, idempotencyKey } }, select: replaySelect });
+        if (duplicate) return replay(duplicate);
         if (retry < 2) return this.request(slug, input, retry + 1, authenticatedUserId);
       }
       if (isSerializationConflict(error) && retry < 2) return this.request(slug, input, retry + 1, authenticatedUserId);
@@ -167,11 +188,13 @@ export class BookingsService {
 
   async listRequests(companyId: string, role: string, membershipId: string) {
     const requests = await this.prisma.bookingRequest.findMany({ where: { companyId, ...(role === 'PROFESSIONAL' ? { items: { some: { professional: { membershipId } } } } : {}) }, select: { ...requestSelect, items: { ...requestSelect.items, ...(role === 'PROFESSIONAL' ? { where: { professional: { membershipId } } } : {}) } }, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 100 });
-    return role === 'PROFESSIONAL' ? requests.map(({ customer, ...request }) => ({ ...request, customer: { name: customer.name } })) : requests;
+    const { timezone } = await this.prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
+    return role === 'PROFESSIONAL' ? requests.map(({ customer, ...request }) => ({ ...request, timezone, customer: { name: customer.name } })) : requests.map(request => ({ ...request, timezone }));
   }
 
   async decide(companyId: string, requestId: string, decision: 'CONFIRMED' | 'REJECTED') {
     return withBillingConflictRetry(() => this.prisma.$transaction(async (tx) => {
+      await resourceLock(tx,companyId);
       const request = await tx.bookingRequest.findFirst({ where: { id: requestId, companyId }, include: { items: true } });
       if (!request) throw new NotFoundException('Solicitação não encontrada.');
       if (request.status !== 'REQUESTED') throw new ConflictException('A solicitação já foi processada.');
@@ -182,6 +205,7 @@ export class BookingsService {
         ].sort();
         for (const lockKey of lockKeys) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
         for (const item of request.items) {
+          await assertResources(tx,companyId,item,request.items.map(i=>i.id));
           if (item.startsAt <= new Date()) throw new ConflictException('Não é possível confirmar um horário passado.');
           const professional = await tx.professionalProfile.findFirst({ where: { id: item.professionalId, companyId, active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }, select: { id: true } });
           if (!professional) throw new ConflictException('O profissional não está mais disponível.');
@@ -193,6 +217,7 @@ export class BookingsService {
           assertNoOverlap(item.startsAt, item.endsAt, customerConflicts);
         }
       }
+      if(decision==='CONFIRMED')await reserveResources(tx,companyId,requestId);
       await completeWaitlistConversion(tx,companyId,requestId,request.customerId,decision,request.items);
       const result = await tx.bookingRequest.updateMany({ where: { id: requestId, companyId, status: 'REQUESTED' }, data: { status: decision } });
       if (result.count !== 1) throw new ConflictException('A solicitação foi processada por outra pessoa.');
@@ -207,10 +232,11 @@ export class BookingsService {
  },{isolationLevel:'Serializable',timeout:10000}));}
 
   async agenda(companyId: string, role: string, membershipId: string, dateValue: unknown) {
+    const company = await this.prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
+    if (dateValue === undefined || dateValue === '') dateValue = new Intl.DateTimeFormat('en-CA', { timeZone: company.timezone }).format(new Date());
     if (typeof dateValue !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) throw new BadRequestException('Informe uma data válida.');
     const date = new Date(`${dateValue}T12:00:00.000Z`);
     if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== dateValue) throw new BadRequestException('Informe uma data válida.');
-    const company = await this.prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
     const nextDay = new Date(date); nextDay.setUTCDate(nextDay.getUTCDate() + 1);
     const from = localMinuteToUtc(dateValue, 0, company.timezone);
     const to = localMinuteToUtc(nextDay.toISOString().slice(0, 10), 0, company.timezone);

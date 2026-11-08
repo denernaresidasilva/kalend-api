@@ -1,3 +1,5 @@
+import type { AuthRequest } from '../auth/auth.types.js';
+import { Req } from '@nestjs/common';
 import { Body, Delete, Patch, Query } from '@nestjs/common';
 import { Inject } from '@nestjs/common';
 import { UseGuards, ParseUUIDPipe } from '@nestjs/common';
@@ -36,17 +38,19 @@ export class UsersController {
 
   @Patch(':id')
   async update(
+    @Req() req: AuthRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
   ) {
-    return this.usersService.update(id, body);
+    return this.usersService.update(id, body, req.auth.user.id);
   }
 
   @Delete(':id')
   async remove(
+    @Req() req: AuthRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
   ) {
-    return this.usersService.remove(id, body);
+    return this.usersService.remove(id, body, req.auth.user.id);
   }
 }

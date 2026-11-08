@@ -1,3 +1,4 @@
+import { assertCapabilities, requiredCapabilities } from './capabilities.js';
 import {
   ExecutionContext,
   ForbiddenException,
@@ -62,6 +63,7 @@ export class TenantGuard extends AuthGuard {
     );
     if (roles && !roles.includes(membership.role))
       throw new ForbiddenException('Papel sem permissão para esta operação.');
+    assertCapabilities(membership, requiredCapabilities(request.method, request.path));
     request.tenant = {
       companyId,
       membershipId: membership.id,

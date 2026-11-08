@@ -1,0 +1,203 @@
+import { uuid } from '../common/validation.js';
+import { contribution } from './contribution.js';
+import {
+  BadRequestException,
+  NotFoundException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { EntitlementsService } from '../billing/entitlements.service.js';
+import type { Operator } from '../operations/operations.service.js';
+import { assertCapabilities } from '../auth/capabilities.js';
+import { reportPeriod } from '../common/report-period.js';
+import { exactInteger } from '../common/exact-integer.js';
+import { BI_FEATURE, EXPENSE_CATEGORIES } from './expense.service.js';
+@Injectable()
+export class IntelligenceService {
+  constructor(
+    @Inject(PrismaService) private readonly db: PrismaService,
+    @Inject(EntitlementsService)
+    private readonly entitlements: EntitlementsService,
+  ) {}
+  private async reader(tx: Prisma.TransactionClient, actor: Operator) {
+    if (!['OWNER', 'ADMIN', 'ACCOUNTANT'].includes(actor.role))
+      throw new ForbiddenException();
+    const member = await tx.membership.findFirst({
+      where: {
+        id: actor.membershipId,
+        userId: actor.userId,
+        companyId: actor.companyId,
+        role: actor.role as never,
+        isActive: true,
+        user: { isActive: true },
+        company: { isActive: true, administrativeStatus: 'ACTIVE' },
+      },
+    });
+    if (!member) throw new ForbiddenException();
+    assertCapabilities(member, ['reports']);
+    await this.entitlements.assertFeature(actor.companyId, BI_FEATURE, tx);
+  }
+  async expenses(actor: Operator, query: Record<string, string>) {
+    if (Object.keys(query).some((k) => !['from', 'to', 'cursor'].includes(k)))
+      throw new BadRequestException('Filtro inválido.');
+    const cursor = query.cursor ? uuid(query.cursor) : null;
+    return this.db.$transaction(
+      async (tx) => {
+        await this.reader(tx, actor);
+        const { from, to, start, end } = await reportPeriod(
+          tx,
+          actor.companyId,
+          Object.fromEntries(
+            Object.entries(query).filter(([k]) => k !== 'cursor'),
+          ),
+        );
+        return {
+          from,
+          to,
+          ...(await this.expensePage(tx, actor.companyId, start, end, cursor)),
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+  }
+  private async expensePage(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    start: Date,
+    end: Date,
+    cursor: string | null = null,
+  ) {
+    const where = { companyId, paidAt: { gte: start, lt: end } },
+      previous = cursor
+        ? await tx.businessExpense.findFirst({
+            where: { ...where, id: cursor },
+            select: { id: true, paidAt: true },
+          })
+        : null;
+    if (cursor && !previous)
+      throw new NotFoundException('Cursor não encontrado neste período.');
+    const rows = await tx.businessExpense.findMany({
+      where: {
+        ...where,
+        ...(previous
+          ? {
+              OR: [
+                { paidAt: { lt: previous.paidAt } },
+                { paidAt: previous.paidAt, id: { lt: previous.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+      take: 101,
+      select: {
+        id: true,
+        amountCents: true,
+        category: true,
+        description: true,
+        method: true,
+        incurredOn: true,
+        paidAt: true,
+        reverseOfId: true,
+        reversedBy: { select: { id: true } },
+      },
+    });
+    const expenses = rows.slice(0, 100);
+    return {
+      expenses,
+      nextExpenseCursor: rows.length > 100 ? expenses.at(-1)!.id : null,
+    };
+  }
+  async report(actor: Operator, query: Record<string, string>) {
+    return this.db.$transaction(
+      async (tx) => {
+        await this.reader(tx, actor);
+        const { company, from, to, start, end } = await reportPeriod(
+          tx,
+          actor.companyId,
+          query,
+        );
+        const rows = await tx.$queryRaw<
+          Array<{ day: string; kind: string; amount: bigint }>
+        >(Prisma.sql`
+   WITH facts AS (
+    SELECT p."createdAt" AS at,'RECEIPT' AS kind,p."amountCents"::bigint AS amount FROM "PosReceipt" p WHERE p."companyId"=${actor.companyId}::uuid AND p.method<>'GIFT_CARD'
+    UNION ALL SELECT r."createdAt",'REFUND',r."amountCents"::bigint FROM "PosRefund" r JOIN "PosReceipt" p ON p.id=r."receiptId" AND p."companyId"=r."companyId" WHERE r."companyId"=${actor.companyId}::uuid AND p.method<>'GIFT_CARD'
+    UNION ALL SELECT p."createdAt",'PAYOUT',p."amountCents"::bigint FROM "PosCommissionPayout" p WHERE p."companyId"=${actor.companyId}::uuid
+    UNION ALL SELECT e."paidAt",'EXPENSE',e."amountCents"::bigint FROM "BusinessExpense" e WHERE e."companyId"=${actor.companyId}::uuid
+   ) SELECT to_char(at AT TIME ZONE 'UTC' AT TIME ZONE ${company.timezone},'YYYY-MM-DD') AS day,kind,sum(amount)::bigint AS amount FROM facts WHERE at>=${start} AND at<${end} GROUP BY day,kind ORDER BY day,kind`);
+        const totals = {
+            receivedCents: 0,
+            refundedCents: 0,
+            commissionPaidCents: 0,
+            expensesPaidCents: 0,
+            netCashFlowCents: 0,
+          },
+          days = new Map<string, typeof totals>();
+        const keys = {
+          RECEIPT: 'receivedCents',
+          REFUND: 'refundedCents',
+          PAYOUT: 'commissionPaidCents',
+          EXPENSE: 'expensesPaidCents',
+        } as const;
+        const sums = { RECEIPT: 0n, REFUND: 0n, PAYOUT: 0n, EXPENSE: 0n };
+        for (const r of rows) {
+          const kind = r.kind as keyof typeof keys;
+          sums[kind] += r.amount;
+          const day = days.get(r.day) ?? { ...totals };
+          day[keys[kind]] = exactInteger(r.amount);
+          days.set(r.day, day);
+        }
+        for (const kind of Object.keys(keys) as Array<keyof typeof keys>)
+          totals[keys[kind]] = exactInteger(sums[kind]);
+        totals.netCashFlowCents = exactInteger(
+          sums.RECEIPT - sums.REFUND - sums.PAYOUT - sums.EXPENSE,
+        );
+        for (const day of days.values())
+          day.netCashFlowCents = exactInteger(
+            BigInt(day.receivedCents) -
+              BigInt(day.refundedCents) -
+              BigInt(day.commissionPaidCents) -
+              BigInt(day.expensesPaidCents),
+          );
+        const { expenses, nextExpenseCursor } = await this.expensePage(
+          tx,
+          actor.companyId,
+          start,
+          end,
+        );
+        const expenseCount = await tx.businessExpense.count({
+          where: {
+            companyId: actor.companyId,
+            paidAt: { gte: start, lt: end },
+          },
+        });
+        const operational = await contribution(tx, actor.companyId, start, end);
+        return {
+          operational,
+          from,
+          to,
+          timezone: company.timezone,
+          categories: EXPENSE_CATEGORIES,
+          totals,
+          daily: [...days].map(([date, v]) => ({ date, ...v })),
+          expenses,
+          expenseCount,
+          nextExpenseCursor,
+          expensesTruncated: expenseCount > expenses.length,
+          basis: 'MANUAL_RECORDED_CASH_FLOW',
+          limitations: [
+            'Registros manuais não comprovam liquidação externa.',
+            'Gift Cards são considerados no recebimento original; o resgate interno não gera nova entrada.',
+            'Este fluxo não representa lucro: não inclui contas ainda não pagas, depreciação nem custos não registrados.',
+            'Despesas em dinheiro usam o caixa aberto e a data real da operação. Devoluções são registradas na data da reversão.',
+          ],
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+  }
+}

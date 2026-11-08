@@ -75,17 +75,19 @@ export class CompaniesController {
 
   @Patch(':id')
   async update(
+    @Req() req: AuthRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
   ) {
-    return this.companiesService.update(id, body);
+    return this.companiesService.update(id, body, req.auth.user.id);
   }
 
   @Delete(':id')
   async remove(
+    @Req() req: AuthRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
   ) {
-    return this.companiesService.remove(id, body);
+    return this.companiesService.remove(id, body, req.auth.user.id);
   }
 }

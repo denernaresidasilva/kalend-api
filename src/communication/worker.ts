@@ -1,3 +1,7 @@
+import { LifecycleService } from '../billing/lifecycle.service.js';
+import { PasswordSecurityService } from '../auth/password-security.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { maintain } from './maintenance.js';
 import { ClientSubscriptionsService } from '../operations/client-subscriptions.service.js';
 import { ConfirmationsService } from '../bookings/confirmations.service.js';
 import { WaitlistService } from '../bookings/waitlist.service.js';
@@ -48,6 +52,9 @@ if (
           ),
         );
       } else {
+        const maintenance = await maintain(app.get(PrismaService));
+        const commercial = await app.get(LifecycleService).reconcile();
+        const recovery = await app.get(PasswordSecurityService).dispatch();
         const clientSubscriptions=await app.get(ClientSubscriptionsService).reconcile();
         const confirmations=await app.get(ConfirmationsService).due();
         const waitlist=await app.get(WaitlistService).match();
@@ -59,7 +66,7 @@ if (
           mode: 'COMMERCIAL',
           phase: 'batch-complete',
           durationMs: Date.now() - startedAt,
-          temporal,
+          temporal, maintenance, commercial, recovery,
           operational,waitlist,confirmations,clientSubscriptions,
           inbox,
           ...batch,

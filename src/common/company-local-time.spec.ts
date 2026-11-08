@@ -1,0 +1,3 @@
+import {companyLocalInstant} from './company-local-time.js';
+it('interprets browser local values in the company timezone, independently of the host timezone',()=>{expect(companyLocalInstant('2026-11-08T09:30','America/Sao_Paulo').toISOString()).toBe('2026-11-08T12:30:00.000Z');});
+it('rejects nonexistent days, daylight saving gaps and ambiguous repeated times',()=>{expect(()=>companyLocalInstant('2026-02-30T09:00','America/Sao_Paulo')).toThrow();expect(()=>companyLocalInstant('2026-03-08T02:30','America/New_York')).toThrow();expect(()=>companyLocalInstant('2026-11-01T01:30','America/New_York')).toThrow('ambíguo');});

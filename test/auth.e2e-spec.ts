@@ -1,3 +1,4 @@
+import { EVENTS } from '../src/communication/contracts.js';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -361,6 +362,17 @@ describe('authentication HTTP with real bcrypt/JWT and mock persistence', () => 
       /passwordHash|tokenHash|secret/,
     );
   });
+  it('enforces individual restrictions before service execution, including case-insensitive Express routes',async()=>{
+    const beforeRole=fixture.memberships[0].role;
+    try { Object.assign(fixture.memberships[0],{role:'RECEPTIONIST',restrictedCapabilities:['pos','cash_manage','refunds','inventory','reports']});
+    const response=await login('member@example.test');const authCookie=cookie(response,ACCESS_COOKIE);
+    await request(app.getHttpServer()).post('/auth/tenant').set('Cookie',authCookie).set('Origin',origin).send({companyId:COMPANY_ID}).expect(200);
+    for(const path of ['/operations/board','/OPERATIONS/BOARD','/operations/inventory'])await request(app.getHttpServer()).get(path).set('Cookie',authCookie).expect(403);
+    await request(app.getHttpServer()).post('/operations/cash/open').set('Cookie',authCookie).set('Origin',origin).send({openingCents:0}).expect(403);
+    await request(app.getHttpServer()).get('/team').set('Cookie',authCookie).expect(403);
+    await request(app.getHttpServer()).get('/administrative-audit').set('Cookie',authCookie).expect(403);
+    }finally{Object.assign(fixture.memberships[0],{role:beforeRole,restrictedCapabilities:undefined});}
+  });
   it('represents multiple companies and per-company roles', async () => {
     const response = await login('member@example.test');
     const me = await request(app.getHttpServer())
@@ -427,7 +439,8 @@ describe('authentication HTTP with real bcrypt/JWT and mock persistence', () => 
       .get('/communication/events')
       .set('Cookie', cookie(admin, ACCESS_COOKIE))
       .expect(200);
-    expect(result.body).toHaveLength(13);
+    expect(result.body.map((event: { event: string }) => event.event).sort()).toEqual([...EVENTS].sort());
+    expect(new Set(result.body.map((event: { event: string }) => event.event)).size).toBe(EVENTS.length);
     for (const path of [
       '/communication/providers/SMTP/test',
       '/communication/providers/SMTP/send-test',

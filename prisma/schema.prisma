@@ -85,6 +85,7 @@ enum WebhookStatus {
 }
 
 model User {
+  passwordRecoveries PasswordRecovery[]
   id           String  @id @default(uuid()) @db.Uuid
   // A SQL expression index also enforces lower(btrim(email)) for every writer.
   email        String  @unique
@@ -110,6 +111,12 @@ model User {
 }
 
 model Company {
+ sharedResources SharedResource[]
+ reviewSettings ReviewSettings?
+ verifiedReviews VerifiedReview[]
+ businessExpenses BusinessExpense[]
+ campaigns Campaign[]
+  bookingWidgetSettings BookingWidgetSettings?
  inventoryCategories PosInventoryCategory[]
  inventorySuppliers PosInventorySupplier[]
  inventoryOperations PosInventoryOperation[]
@@ -157,6 +164,7 @@ model Company {
 }
 
 model Membership {
+  restrictedCapabilities String[] @default([])
   id        String         @id @default(uuid()) @db.Uuid
   userId    String         @db.Uuid
   companyId String         @db.Uuid
@@ -180,6 +188,7 @@ model Membership {
 // Tenant-owned operational catalog. Every business record carries companyId;
 // composite foreign keys below prevent cross-company references at the DB layer.
 model Service {
+ resourceLinks ServiceResourceLink[]
  materials PosServiceMaterial[]
  packageServices PosPackageService[]
  packageSessions PosPackageSession[]
@@ -258,6 +267,7 @@ model ServiceProfessional {
 }
 
 model CustomerProfile {
+ verifiedReviews VerifiedReview[]
  giftCards PosGiftCard[]
  clientSubscriptions PosClientSubscription[]
  packageWallets PosPackageWallet[]
@@ -302,6 +312,7 @@ model CustomerActivation {
 }
 
 model BookingRequest {
+ attribution BookingAttribution?
  scheduleChanges BookingScheduleChange[]
  confirmation BookingConfirmation?
  waitlistOpportunity WaitlistOpportunity?
@@ -311,6 +322,7 @@ model BookingRequest {
   customerId     String @db.Uuid
   status         BookingRequestStatus @default(REQUESTED)
   idempotencyKey String
+  requestHash String?
   holdExpiresAt  DateTime
   termsAcceptedAt DateTime @default(now())
   termsVersion String
@@ -330,6 +342,7 @@ model BookingRequest {
 }
 
 model BookingRequestItem {
+ resourceReservations BookingResourceReservation[]
  subscriptionDiscountCents Int @default(0)
  clientSubscriptionId String? @db.Uuid
  clientSubscription PosClientSubscription? @relation(fields:[clientSubscriptionId,companyId],references:[id,companyId],onDelete:Restrict)
@@ -1020,6 +1033,7 @@ enum PosPaymentMethod {
   OTHER
 }
 model PosCashSession {
+ businessExpenses BusinessExpense[]
   commissionPayouts PosCommissionPayout[]
   id String @id @default(uuid()) @db.Uuid
   companyId String @db.Uuid
@@ -1082,6 +1096,7 @@ model PosCoupon {
   @@unique([companyId, code])
 }
 model PosSale {
+ verifiedReview VerifiedReview?
  issuedGiftCard PosGiftCard?
  fundedPackageWallets PosPackageWallet[]
  packageUses PosPackageUse[]
@@ -1122,6 +1137,7 @@ model PosSale {
   @@index([companyId, status, createdAt])
 }
 model PosSaleLine {
+ resourceUses ResourceUse[]
  inventoryMovements PosInventoryMovement[]
  subscriptionDiscountCents Int @default(0)
  clientSubscriptionId String? @db.Uuid
@@ -1841,4 +1857,213 @@ model PosInventoryMovement {
  @@unique([id,companyId])
  createdAt DateTime @default(now())
  @@index([companyId,lineId])
+}
+
+model PasswordRecovery {
+ id String @id @default(uuid()) @db.Uuid
+ userId String @db.Uuid
+ user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+ tokenHash String @unique
+ credentialHash String
+ tokenEncrypted String?
+ origin String
+ expiresAt DateTime
+ usedAt DateTime?
+ deliveryStatus String @default("PENDING")
+ createdAt DateTime @default(now())
+ @@index([deliveryStatus,expiresAt])
+ @@index([userId])
+}
+model SecurityEvent {
+ id String @id @default(uuid()) @db.Uuid
+ userId String @db.Uuid
+ actorId String @db.Uuid
+ event String
+ detail Json
+ createdAt DateTime @default(now())
+ @@index([userId,createdAt])
+}
+
+model AdministrativeAudit {
+ id String @id @default(uuid()) @db.Uuid
+ actorId String @db.Uuid
+ companyId String? @db.Uuid
+ entityType String
+ entityId String @db.Uuid
+ action String
+ detail Json
+ createdAt DateTime @default(now())
+ @@index([companyId,createdAt,id])
+ @@index([entityType,entityId,createdAt])
+}
+
+model BookingWidgetSettings {
+ companyId String @id @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ enabled Boolean @default(false)
+ label String @default("Agendar horário")
+ color String @default("#2563eb")
+ position String @default("RIGHT")
+ updatedAt DateTime @updatedAt
+}
+
+model Campaign {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ code String
+ name String
+ active Boolean @default(true)
+ idempotencyKey String
+ requestHash String
+ utmSource String
+ utmMedium String
+ utmCampaign String
+ createdAt DateTime @default(now())
+ attributions BookingAttribution[]
+ @@unique([id,companyId])
+ @@unique([companyId,code])
+ @@unique([companyId,idempotencyKey])
+ @@index([companyId,id])
+}
+model BookingAttribution {
+ requestId String @id @db.Uuid
+ companyId String @db.Uuid
+ campaignId String @db.Uuid
+ request BookingRequest @relation(fields:[requestId,companyId],references:[id,companyId],onDelete:Restrict)
+ campaign Campaign @relation(fields:[campaignId,companyId],references:[id,companyId],onDelete:Restrict)
+ utmSource String
+ utmMedium String
+ utmCampaign String
+ utmContent String?
+ utmTerm String?
+ consentedAt DateTime @default(now())
+ consentVersion String
+ @@unique([requestId,companyId])
+ @@index([companyId,campaignId])
+}
+
+model BusinessExpense {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ idempotencyKey String
+ requestHash String
+ amountCents Int
+ category String
+ description String
+ method PosPaymentMethod
+ reference String?
+ note String?
+ incurredOn DateTime @db.Date
+ paidAt DateTime
+ cashSessionId String? @db.Uuid
+ cashSession PosCashSession? @relation(fields:[cashSessionId,companyId],references:[id,companyId],onDelete:Restrict)
+ reverseOfId String? @db.Uuid
+ reverseOf BusinessExpense? @relation("ExpenseReverse",fields:[reverseOfId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
+ reversedBy BusinessExpense? @relation("ExpenseReverse")
+ actorId String @db.Uuid
+ createdAt DateTime @default(now())
+ @@unique([id,companyId])
+ @@unique([companyId,idempotencyKey])
+ @@unique([reverseOfId,companyId])
+ @@index([companyId,paidAt])
+ @@index([companyId,incurredOn])
+ @@index([companyId,cashSessionId])
+}
+
+model ReviewSettings {
+ companyId String @id @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ publicEnabled Boolean @default(false)
+ updatedAt DateTime @updatedAt
+}
+model VerifiedReview {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ saleId String @db.Uuid
+ sale PosSale @relation(fields:[saleId,companyId],references:[id,companyId],onDelete:Restrict)
+ customerId String @db.Uuid
+ customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict)
+ actorId String @db.Uuid
+ idempotencyKey String
+ requestHash String
+ rating Int
+ comment String @default("")
+ createdAt DateTime @default(now())
+ visibility ReviewVisibility?
+ @@unique([id,companyId])
+ @@unique([saleId,companyId])
+ @@unique([companyId,idempotencyKey])
+ @@index([companyId,createdAt,id])
+}
+model ReviewVisibility {
+ @@unique([reviewId,companyId])
+ reviewId String @id @db.Uuid
+ companyId String @db.Uuid
+ review VerifiedReview @relation(fields:[reviewId,companyId],references:[id,companyId],onDelete:Restrict)
+ publicConsent Boolean @default(false)
+ textHidden Boolean @default(false)
+ updatedAt DateTime @updatedAt
+}
+
+model SharedResource {
+ uses ResourceUse[]
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ name String
+ kind String
+ active Boolean @default(true)
+ createdAt DateTime @default(now())
+ services ServiceResourceLink[]
+ @@index([companyId,name])
+ reservations BookingResourceReservation[]
+ blocks ResourceBlock[]
+ @@unique([id,companyId])
+}
+model ServiceResourceLink {
+ serviceId String @db.Uuid
+ resourceId String @db.Uuid
+ companyId String @db.Uuid
+ service Service @relation(fields:[serviceId,companyId],references:[id,companyId],onDelete:Restrict)
+ resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict)
+ @@id([serviceId,resourceId,companyId])
+}
+model BookingResourceReservation {
+ itemId String @db.Uuid
+ resourceId String @db.Uuid
+ companyId String @db.Uuid
+ item BookingRequestItem @relation(fields:[itemId,companyId],references:[id,companyId],onDelete:Restrict)
+ resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict)
+ @@id([itemId,resourceId,companyId])
+ @@index([companyId,resourceId])
+}
+model ResourceBlock {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ resourceId String @db.Uuid
+ resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict)
+ startsAt DateTime
+ endsAt DateTime
+ active Boolean @default(true)
+ reason String
+ actorId String @db.Uuid
+ createdAt DateTime @default(now())
+ @@unique([id,companyId])
+ @@index([companyId,resourceId,startsAt])
+}
+
+model ResourceUse {
+ lineId String @db.Uuid
+ resourceId String @db.Uuid
+ companyId String @db.Uuid
+ line PosSaleLine @relation(fields:[lineId,companyId],references:[id,companyId],onDelete:Restrict)
+ resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict)
+ startsAt DateTime
+ expectedEndsAt DateTime
+ endedAt DateTime?
+ @@id([lineId,resourceId,companyId])
+ @@index([companyId,resourceId,startsAt])
 }

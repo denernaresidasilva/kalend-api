@@ -47,8 +47,10 @@ export function assertAvailability(
   windows: Array<{ weekday: number; startMinute: number; endMinute: number }>,
 ) {
   const local = wallClock(start, timezone);
-  const endMinute = local.minute + durationMinutes;
-  if (!windows.some((window) => window.weekday === local.weekday && local.minute >= window.startMinute && endMinute <= window.endMinute))
+  // Real service duration is elapsed time. Across DST the wall-clock end can differ by an hour.
+  // Probe the final occupied minute so a window ending at 24:00 still accepts an exact midnight end.
+  const last = wallClock(new Date(start.getTime() + durationMinutes * 60_000 - 1), timezone);
+  if (!windows.some((window) => window.weekday === local.weekday && last.weekday === local.weekday && local.minute >= window.startMinute && last.minute + 1 <= window.endMinute))
     throw new ConflictException('Horário fora da disponibilidade do profissional.');
 }
 

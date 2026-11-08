@@ -62,8 +62,9 @@ export class GatewaysController {
   @Patch(':gateway') update(
     @Param('gateway') gateway: string,
     @Body() body: unknown,
+    @Req() req: AuthRequest,
   ) {
-    return this.service.update(gateway, body);
+    return this.service.update(gateway, body, req.auth.user.id);
   }
   @Post(':gateway/test') async test(
     @Param('gateway') gateway: string,
