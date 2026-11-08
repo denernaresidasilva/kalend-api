@@ -1,4 +1,9 @@
 import { BillingModule } from '../billing/billing.module.js';
+import { AuthModule } from '../auth/auth.module.js';
+import { AuthOriginGuard } from '../auth/auth.guard.js';
+import { CommunicationModule } from '../communication/communication.module.js';
+import { SecretVault } from '../billing/secret-vault.js';
+import { TeamInvitationsService } from './team-invitations.service.js';
 import {
   Body,
   Controller,
@@ -21,9 +26,29 @@ import { TeamService } from './team.service.js';
 @UseGuards(TenantGuard, ProductAccessGuard)
 @TenantRoles('OWNER')
 export class TeamController {
-  constructor(@Inject(TeamService) private readonly service: TeamService) {}
+  constructor(
+    @Inject(TeamService) private readonly service: TeamService,
+    @Inject(TeamInvitationsService)
+    private readonly invites: TeamInvitationsService,
+  ) {}
   @Get() list(@Req() req: AuthRequest, @Query() query: Record<string, string>) {
     return this.service.list(operator(req), query);
+  }
+  @Get('invitations') invitations(
+    @Req() req: AuthRequest,
+    @Query() q: Record<string, string>,
+  ) {
+    return this.invites.list(operator(req), q);
+  }
+  @Post('invitations') invite(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.invites.create(operator(req), body, req.headers.origin);
+  }
+  @Post('invitations/:id/revoke') revoke(
+    @Req() req: AuthRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.invites.revoke(operator(req), id, body);
   }
   @Post(':id/restrictions') restrictions(
     @Req() req: AuthRequest,
@@ -33,9 +58,24 @@ export class TeamController {
     return this.service.restrictions(operator(req), id, body);
   }
 }
+@Controller('team-invitations')
+@UseGuards(AuthOriginGuard)
+export class TeamInvitationAcceptanceController {
+  constructor(
+    @Inject(TeamInvitationsService)
+    private readonly invites: TeamInvitationsService,
+  ) {}
+  @Post('preview') preview(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.invites.preview(body, req.ip ?? 'unknown');
+  }
+  @Post('accept') accept(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.invites.accept(body, req.ip ?? 'unknown');
+  }
+}
 @Module({
-  imports: [BillingModule],
-  controllers: [TeamController],
-  providers: [TeamService],
+  imports: [BillingModule, AuthModule, CommunicationModule],
+  controllers: [TeamController, TeamInvitationAcceptanceController],
+  providers: [TeamService, TeamInvitationsService, SecretVault],
+  exports: [TeamInvitationsService],
 })
 export class TeamModule {}

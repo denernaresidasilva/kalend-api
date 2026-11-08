@@ -111,6 +111,7 @@ model User {
 }
 
 model Company {
+ teamInvitations TeamInvitation[]
  intakeForms IntakeForm[]
  sharedResources SharedResource[]
  reviewSettings ReviewSettings?
@@ -165,6 +166,8 @@ model Company {
 }
 
 model Membership {
+ issuedTeamInvitations TeamInvitation[] @relation("TeamInvitationIssuer")
+ acceptedTeamInvitations TeamInvitation[] @relation("TeamInvitationAcceptance")
   restrictedCapabilities String[] @default([])
   id        String         @id @default(uuid()) @db.Uuid
   userId    String         @db.Uuid
@@ -2147,4 +2150,30 @@ model IntakeResponseAccess {
  professionalMembershipIds String[] @default([]) @db.Uuid
  updatedAt DateTime @updatedAt
  @@unique([responseId,companyId])
+}
+
+
+// Sensitive email capability queue. Never expose tokenHash/tokenEncrypted in team list APIs.
+model TeamInvitation {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ createdByMembershipId String @db.Uuid
+ email String
+ role MembershipRole
+ restrictedCapabilities String[] @default([])
+ tokenHash String @unique
+ tokenEncrypted String?
+ origin String
+ expiresAt DateTime
+ acceptedAt DateTime?
+ acceptedMembershipId String? @db.Uuid
+ revokedAt DateTime?
+ deliveryStatus String @default("PENDING")
+ createdAt DateTime @default(now())
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ issuer Membership @relation("TeamInvitationIssuer",fields:[createdByMembershipId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ acceptedMember Membership? @relation("TeamInvitationAcceptance",fields:[acceptedMembershipId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ @@index([companyId,id])
+ @@index([deliveryStatus,expiresAt])
+ @@index([companyId,email])
 }

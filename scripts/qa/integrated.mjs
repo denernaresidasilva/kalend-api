@@ -65,7 +65,7 @@ const children = [],
   results = [];
 let proxy, apiProxy, db, browser;
 const technicalScenario=process.env.KALEND_QA_SCENARIO??'full';
-if(!['full','plan-modules','intake','pwa-update'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
+if(!['full','plan-modules','intake','pwa-update','team-invitations'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
 const inheritedPath = process.env.PATH;
 const freePort = async () => {
   const s = httpServer();
@@ -350,7 +350,7 @@ try {
     email,
     password,
   });
-  env.QA_COMMUNICATION_EMAIL_ALLOWLIST = accounts.map((a) => a.email).join(',');
+  env.QA_COMMUNICATION_EMAIL_ALLOWLIST = [...accounts.map((a) => a.email),'qa+invited-new@qa.kalend.invalid'].join(',');
   const { SecretVault } = await import(
     pathToFileURL(join(apiRoot, 'dist/billing/secret-vault.js'))
   );
@@ -552,6 +552,7 @@ try {
     api: apiOrigin,
     accounts,
     companies,
+    invitedNewEmail: "qa+invited-new@qa.kalend.invalid",
   };
   writeFileSync(
     join(root, 'identities.private.json'),
@@ -559,7 +560,7 @@ try {
   );
   writeFileSync(
     join(root, 'recipients.private.json'),
-    JSON.stringify(accounts.map((a) => a.email)),
+    JSON.stringify([...accounts.map((a) => a.email),identities.invitedNewEmail]),
   );
   writeFileSync(
     join(root, 'runtime.private.json'),
@@ -799,6 +800,7 @@ try {
     await runPlanModulesSmoke(root);
     }
     if(['full','pwa-update'].includes(technicalScenario)){const {runPwaUpdateSmoke}=await import('./pwa-update.mjs');await runPwaUpdateSmoke(root);}
+    if(['full','team-invitations'].includes(technicalScenario)){const {runTeamInvitationsSmoke}=await import('./team-invitations.mjs');await runTeamInvitationsSmoke(root);}
     const recoveryContext = await browser.newContext({
         ignoreHTTPSErrors: true,
         viewport: { width: 390, height: 844 },
@@ -827,13 +829,9 @@ try {
       root,
       'recovery-dispatch.log',
     );
-    const messages = readdirSync(smtp).filter((n) => n.endsWith('.eml'));
-    if (messages.length !== 1) throw Error('SMTP_CAPTURE_COUNT');
-    const content = readFileSync(join(smtp, messages[0]), 'utf8')
-      .replace(/=\r?\n/g, '')
-      .replace(/=([A-F0-9]{2})/g, (_, c) =>
-        String.fromCharCode(parseInt(c, 16)),
-      );
+    const messages = readdirSync(smtp).filter((n) => n.endsWith('.eml')).map(name=>readFileSync(join(smtp,name),'utf8').replace(/=\r?\n/g,'').replace(/=([A-F0-9]{2})/g,(_,c)=>String.fromCharCode(parseInt(c,16)))).filter(content=>content.includes('/recuperar-senha#token='));
+    if (messages.length !== 1) throw Error('SMTP_RECOVERY_CAPTURE_COUNT');
+    const content=messages[0];
     const link = content.match(
       /https:\/\/localhost:\d+\/recuperar-senha#token=[A-Za-z0-9_-]{43}/,
     )?.[0];
@@ -874,7 +872,7 @@ try {
         {
           environment: 'EXCLUSIVE_LOCAL_QA',
           technicalScenario,
-          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules','pwa-update']:[technicalScenario],
+          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules','pwa-update','team-invitations']:[technicalScenario],
           results,
           officialHomologation: false,
         },
@@ -920,6 +918,10 @@ try {
   );
   process.exitCode = 1;
 } finally {
+  if(process.exitCode===1&&process.env.KALEND_QA_KEEP_FAILURE==='true'&&proxy&&apiProxy){
+    console.log(JSON.stringify({mode:'QA_FAILURE_DIAGNOSTIC_SERVING',root,officialHomologation:false}));
+    await new Promise(r=>{process.once('SIGINT',r);process.once('SIGTERM',r);});
+  }
   await browser?.close();
   if (proxy) proxy.closeAllConnections();
   if (apiProxy) apiProxy.closeAllConnections();

@@ -1,3 +1,4 @@
+import {TeamInvitationsService} from '../team/team-invitations.service.js';
 import { LifecycleService } from '../billing/lifecycle.service.js';
 import { PasswordSecurityService } from '../auth/password-security.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -55,6 +56,7 @@ if (
         const maintenance = await maintain(app.get(PrismaService));
         const commercial = await app.get(LifecycleService).reconcile();
         const recovery = await app.get(PasswordSecurityService).dispatch();
+        const teamInvitations=await app.get(TeamInvitationsService).dispatch();
         const clientSubscriptions=await app.get(ClientSubscriptionsService).reconcile();
         const confirmations=await app.get(ConfirmationsService).due();
         const waitlist=await app.get(WaitlistService).match();
@@ -66,7 +68,7 @@ if (
           mode: 'COMMERCIAL',
           phase: 'batch-complete',
           durationMs: Date.now() - startedAt,
-          temporal, maintenance, commercial, recovery,
+          temporal, maintenance, commercial, recovery, teamInvitations,
           operational,waitlist,confirmations,clientSubscriptions,
           inbox,
           ...batch,

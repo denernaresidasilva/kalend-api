@@ -992,7 +992,7 @@ describe('Evolution full HTTP contract: React → Kalend → TLS Evolution simul
         window: dom.window,
         document: dom.window.document,
         navigator: {
-          locks: { request: async (_name: string, work: any) => work() },
+          locks: { request: async (_name: string, options: any, callback?: any) => (callback || options)() },
         },
         fetch: (url: string, init: any) =>
           fetch(url, {

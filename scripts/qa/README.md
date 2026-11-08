@@ -75,3 +75,9 @@ substituto do ensaio integrado completo: na validação final usar o cenário pa
 Recortes `KALEND_QA_SCENARIO=intake` e `pwa-update` preservam builds/banco/TLS/base real e executam somente o helper indicado. `full` inclui ambos e os demais módulos. Estados privados de login Web do mesmo cluster são reutilizados com checagem de página/identidade para respeitar rate limiting; perfis sem estado entram pelo formulário. Nunca transportar states entre clusters.
 
 `pwa-update.mjs` modifica temporariamente apenas sw.js na cópia Web privada, restaura no finally e prova cancelamento por formulário editado, gravação real entre abas, reload confirmado e offline/cache público. Não modifica sw.js do repositório nem configurações compartilhadas. Não representa instalação em Android/iOS ou entrega Push.
+
+### Convites de equipe
+
+Recorte `KALEND_QA_SCENARIO=team-invitations` usa empresas reservadas, endereço novo previamente autorizado em AMBAS as listas de transporte/sink e login Web real. SMTP aceita capabilities somente no mailbox local privado. Prova novo acesso profissional, senha existente preservada, dois papéis em empresas distintas, escolha de empresa, revogação e replay. `full` inclui esse helper; recuperação seleciona somente o MIME de recuperação entre as mensagens do sink.
+
+Diagnóstico opcional `KALEND_QA_KEEP_FAILURE=true` mantém serviços loopback da execução marcada após falha para investigação. Não conta como teste aprovado. Encerrar somente o processo integrated correspondente por SIGTERM para cleanup normal e parada do cluster; verificar UID, cmdline, ambiente e marcador antes de sinalizar. O padrão continua limpar imediatamente. Nenhum servidor/SMTP compartilhado deve ser encerrado.

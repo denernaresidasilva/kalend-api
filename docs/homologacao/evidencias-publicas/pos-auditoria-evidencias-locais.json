@@ -5,20 +5,20 @@
   "date": "2026-11-08",
   "apiUnit": {
     "passed": 1012,
-    "log": "/tmp/kalend-intake-unit-full3.log"
+    "log": "/tmp/kalend-invitations-api-unit2.log"
   },
   "webUnit": {
-    "passed": 429,
-    "log": "/tmp/kalend-pwa-web-unit2.log"
+    "passed": 431,
+    "log": "/tmp/kalend-invitations-web-unit2.log"
   },
   "apiE2E": {
     "passed": 257,
     "log": "/tmp/kalend-intake-e2e2.log"
   },
   "nativeFull": {
-    "passed": 188,
-    "log": "/tmp/kalend-intake-native-full1.log",
-    "scope": "before sixth intake corruption test"
+    "passed": 196,
+    "log": "/tmp/kalend-team-invitations-native-full1.log",
+    "scope": "14 files including intake6 and team invitations7"
   },
   "nativeDirected": {
     "intelligence": {
@@ -44,6 +44,10 @@
     "intake": {
       "passed": 6,
       "log": "/tmp/kalend-intake-native3.log"
+    },
+    "teamInvitations": {
+      "passed": 7,
+      "log": "/tmp/kalend-team-invitations-native3.log"
     }
   },
   "smokes": {
@@ -203,6 +207,24 @@
         },
         {
           "case": "EXPLICIT_UPDATE_RELOAD_AND_PUBLIC_OFFLINE_FALLBACK_WITHOUT_PRIVATE_CACHE",
+          "status": "PASS"
+        }
+      ],
+      "failures": [],
+      "scope": "directed local scenario, base7 included"
+    },
+    "teamInvitations": {
+      "results": [
+        {
+          "case": "REAL_OWNER_INVITE_SMTP_CAPTURE_NEW_ACCOUNT_AND_PROFESSIONAL_WEB_LOGIN",
+          "status": "PASS"
+        },
+        {
+          "case": "EXISTING_PASSWORD_PRESERVED_TWO_COMPANY_ROLE_SELECTION_AND_REPLAY_DENIED",
+          "status": "PASS"
+        },
+        {
+          "case": "EXISTING_MEMBERSHIP_PROTECTED_ACCEPTED_LINK_STATE_AND_EIGHT_WIDTHS",
           "status": "PASS"
         }
       ],
