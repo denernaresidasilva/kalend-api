@@ -111,6 +111,7 @@ model User {
 }
 
 model Company {
+ inventoryTransfers PosInventoryTransfer[]
  businessUnits BusinessUnit[]
  teamInvitations TeamInvitation[]
  intakeForms IntakeForm[]
@@ -1075,6 +1076,7 @@ model PosCashSession {
   @@index([companyId, openedAt])
 }
 model PosProduct {
+ inventoryTransfers PosInventoryTransfer[]
  stockManaged Boolean @default(false)
  stockMilli Int @default(0)
  minimumMilli Int @default(0)
@@ -1857,6 +1859,8 @@ model PosServiceMaterial {
  @@unique([companyId,serviceId,productId])
 }
 model PosInventoryOperation {
+ outgoingTransfer PosInventoryTransfer? @relation("InventoryTransferOut")
+ incomingTransfer PosInventoryTransfer? @relation("InventoryTransferIn")
  unitId String? @db.Uuid
  unit BusinessUnit? @relation("UnitPosInventoryOperation",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  id String @id @default(uuid()) @db.Uuid
@@ -1873,6 +1877,8 @@ model PosInventoryOperation {
  @@unique([companyId,sourceKey])
 }
 model PosInventoryMovement {
+ transferOutLine PosInventoryTransferLine? @relation("InventoryTransferOutLine")
+ transferInLine PosInventoryTransferLine? @relation("InventoryTransferInLine")
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  operationId String @db.Uuid
@@ -2212,6 +2218,8 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ outgoingInventoryTransfers PosInventoryTransfer[] @relation("InventoryTransferSource")
+ incomingInventoryTransfers PosInventoryTransfer[] @relation("InventoryTransferTarget")
  operationalOutbox GlobalCommunicationOutbox[] @relation("UnitOutbox")
  aiToolAudits AiToolAudit[] @relation("UnitAiToolAudit")
  services UnitService[]
@@ -2274,4 +2282,53 @@ model UnitProfessional {
  professional ProfessionalProfile @relation(fields:[professionalId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
  @@id([unitId,professionalId])
  @@index([companyId,professionalId])
+}
+
+
+// A transfer seals two existing unit-scoped operation ledgers atomically; it is never a sale.
+model PosInventoryTransfer {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ sourceUnitId String? @db.Uuid
+ targetUnitId String? @db.Uuid
+ sourceUnit BusinessUnit? @relation("InventoryTransferSource",fields:[sourceUnitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ targetUnit BusinessUnit? @relation("InventoryTransferTarget",fields:[targetUnitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ productId String @db.Uuid
+ product PosProduct @relation(fields:[productId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
+ sourceOperationId String @db.Uuid
+ targetOperationId String @db.Uuid
+ sourceOperation PosInventoryOperation @relation("InventoryTransferOut",fields:[sourceOperationId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
+ targetOperation PosInventoryOperation @relation("InventoryTransferIn",fields:[targetOperationId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
+ idempotencyKey String @db.Uuid
+ requestHash String @db.Char(64)
+ quantityMilli Int
+ costMilliCents BigInt
+ actorId String @db.Uuid
+ reason String
+ sealed Boolean @default(false)
+ createdAt DateTime @default(now())
+ lines PosInventoryTransferLine[]
+ @@unique([id,companyId])
+ @@unique([companyId,idempotencyKey])
+ @@unique([sourceOperationId,companyId])
+ @@unique([targetOperationId,companyId])
+ @@index([companyId,sourceUnitId,createdAt,id],map:"PosInventoryTransfer_source_history")
+ @@index([companyId,targetUnitId,createdAt,id],map:"PosInventoryTransfer_target_history")
+}
+model PosInventoryTransferLine {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ transferId String @db.Uuid
+ transfer PosInventoryTransfer @relation(fields:[transferId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
+ outMovementId String @db.Uuid
+ inMovementId String @db.Uuid
+ outMovement PosInventoryMovement @relation("InventoryTransferOutLine",fields:[outMovementId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
+ inMovement PosInventoryMovement @relation("InventoryTransferInLine",fields:[inMovementId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
+ quantityMilli Int
+ unitCostCents Int
+ @@unique([id,companyId])
+ @@unique([outMovementId,companyId])
+ @@unique([inMovementId,companyId])
+ @@index([companyId,transferId],map:"PosInventoryTransferLine_parent")
 }

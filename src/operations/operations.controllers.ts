@@ -1,3 +1,4 @@
+import { InventoryTransfersService } from './inventory-transfers.service.js';
 import { UnitGuard } from '../units/unit.guard.js';
 import { operator } from '../auth/operator.js';
 export { operator } from '../auth/operator.js';
@@ -32,11 +33,21 @@ import { OperationsService } from './operations.service.js';
 export class InventoryController {
   constructor(
     @Inject(InventoryService) private readonly service: InventoryService,
+    @Inject(InventoryTransfersService) private readonly transfers: InventoryTransfersService,
   ) {}
   @Get() @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST', 'ACCOUNTANT') dashboard(
     @Req() r: AuthRequest,
   ) {
     return this.service.dashboard(operator(r));
+  }
+  @Get('transfer-units') @TenantRoles('OWNER', 'ADMIN') transferUnits(@Req() r: AuthRequest) {
+    return this.transfers.targets(operator(r));
+  }
+  @Get('transfers') @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST', 'ACCOUNTANT') transferHistory(@Req() r: AuthRequest, @Query() q: unknown) {
+    return this.transfers.history(operator(r), q);
+  }
+  @Post('transfers') @TenantRoles('OWNER', 'ADMIN') transfer(@Req() r: AuthRequest, @Body() b: unknown) {
+    return this.transfers.create(operator(r), b);
   }
   @Post('references') @TenantRoles('OWNER', 'ADMIN') reference(
     @Req() r: AuthRequest,

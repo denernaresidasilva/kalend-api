@@ -1,3 +1,4 @@
+import { InventoryTransfersService } from './inventory-transfers.service.js';
 import { UnitsModule } from '../units/units.module.js';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
@@ -39,6 +40,7 @@ import {
   ],
   providers: [
     InventoryService,
+    InventoryTransfersService,
     GiftCardsService,
     SecretVault,
     ClientSubscriptionsService,

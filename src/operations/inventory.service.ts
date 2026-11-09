@@ -40,7 +40,7 @@ export class InventoryService {
     actor: Operator,
     work: (tx: Prisma.TransactionClient) => Promise<T>,
   ) {
-    return this.ops.change(actor, managers, async (tx) => {
+    return this.ops.change({ ...actor, requiredCapabilities: [...(actor.requiredCapabilities ?? []), "inventory"] }, managers, async (tx) => {
       await this.entitlements.assertFeature(actor.companyId, 'inventory', tx);
       return work(tx);
     });
@@ -395,8 +395,10 @@ export class InventoryService {
           lot: unitScope(actor),
           quantityMilli: { lt: 0 },
         },
-        include: { lot: true, returns: true },
+        include: { lot: true, returns: true, operation: { select: { type: true } } },
       });
+      if (original?.operation.type === "TRANSFER_OUT")
+        throw new ConflictException("Transfira de volta com saída e entrada vinculadas; não restaure uma transferência isoladamente.");
       if (
         !original ||
         original.returns.reduce((n, r) => n + r.quantityMilli, 0) +
@@ -572,7 +574,7 @@ export class InventoryService {
             ...m,
             costMilliCents: m.costMilliCents.toString(),
             restorableMilli:
-              m.quantityMilli < 0
+              m.quantityMilli < 0 && m.operation.type !== "TRANSFER_OUT"
                 ? -m.quantityMilli -
                   m.returns.reduce((n, r) => n + r.quantityMilli, 0)
                 : 0,
