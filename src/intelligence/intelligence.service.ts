@@ -1,3 +1,4 @@
+import { unitCashSummary } from './unit-consolidation.js';
 import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { uuid } from '../common/validation.js';
 import { contribution } from './contribution.js';
@@ -41,6 +42,35 @@ export class IntelligenceService {
     assertCapabilities(member, ['reports']);
     await assertUnitAccess(tx, actor, member);
     await this.entitlements.assertFeature(actor.companyId, BI_FEATURE, tx);
+  }
+  async consolidated(actor: Operator, query: Record<string, string>) {
+    return this.db.$transaction(async tx => {
+      await this.reader(tx, actor);
+      await this.entitlements.assertFeature(actor.companyId, 'multi_units', tx);
+      const member = await tx.membership.findFirstOrThrow({ where: { id: actor.membershipId, companyId: actor.companyId } });
+      const units = await tx.businessUnit.findMany({ where: { companyId: actor.companyId,
+        archivedAt: null, activatedAt: { not: null },
+        ...(member.role !== 'OWNER' && member.unitAccessMode !== 'ALL'
+          ? { authorizedMemberships: { some: { membershipId: member.id } } } : {}),
+      }, select: { id: true, name: true, isDefault: true, active: true }, orderBy: [{ isDefault: 'desc' }, { id: 'asc' }], take: 201 });
+      if (units.length > 200) throw new BadRequestException('Consolidação limitada a 200 unidades autorizadas.');
+      const { company, from, to, start, end } = await reportPeriod(tx, actor.companyId, query);
+      const financial = await unitCashSummary(tx, actor.companyId, units, start, end);
+      const operational = await contribution(tx, actor.companyId, start, end, units.map(unit => unit.isDefault ? null : unit.id));
+      const totals = { receivedCents: 0n, refundedCents: 0n, commissionPaidCents: 0n, expensesPaidCents: 0n, netCashFlowCents: 0n };
+      for (const row of financial) for (const key of Object.keys(totals) as Array<keyof typeof totals>) totals[key] += BigInt(row[key]);
+      return { from, to, timezone: company.timezone, scope: 'CURRENT_AUTHORIZED_UNITS',
+        units: units.map(unit => ({ ...unit, financial: financial.find(row => row.unitId === unit.id),
+          operational: operational.units.find(row => row.id === (unit.isDefault ? 'main' : unit.id)) ?? null })),
+        totals: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, exactInteger(value)])),
+        operational: { ...operational, units: undefined },
+        limitations: [
+          'Inclui somente unidades operacionais autorizadas atualmente, inclusive inativas; rascunhos e arquivadas ficam excluídos.',
+          'Recebimentos manuais não comprovam liquidação externa. Fluxo de caixa e contribuição têm bases diferentes.',
+          'Contribuição não representa lucro líquido; custos desconhecidos e despesas fixas não são presumidos.',
+          'Transferências físicas de estoque não geram receita. O resgate de créditos não duplica o recebimento original.',
+        ] };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
   async expenses(actor: Operator, query: Record<string, string>) {
     if (Object.keys(query).some((k) => !['from', 'to', 'cursor'].includes(k)))

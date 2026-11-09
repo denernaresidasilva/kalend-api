@@ -50,18 +50,19 @@ export async function contribution(
   companyId: string,
   start: Date,
   end: Date,
-  unitId: string | null = null,
+  unitId: string | null | Array<string | null> = null,
 ) {
   const total = blank('total', 'Total'),
     services = new Map<string, Group>(),
-    professionals = new Map<string, Group>();
+    professionals = new Map<string, Group>(),
+    units = new Map<string, Group & { completedSales: number }>();
   let cursor: string | undefined,
     completedSales = 0;
   for (;;) {
     const sales = await tx.posSale.findMany({
       where: {
         companyId,
-        unitId,
+        ...(Array.isArray(unitId) ? { OR: unitId.map(id => ({ unitId: id })) } : { unitId }),
         finalizedAt: { gte: start, lt: end },
         ...(cursor ? { id: { gt: cursor } } : {}),
       },
@@ -107,6 +108,10 @@ export async function contribution(
     if (!sales.length) break;
     for (const sale of sales) {
       completedSales++;
+      const unitKey = sale.unitId ?? "main";
+      let unit = units.get(unitKey);
+      if (!unit) { unit = { ...blank(unitKey, unitKey), completedSales: 0 }; units.set(unitKey, unit); }
+      unit.completedSales++;
       const net = allocateNet(
           sale.lines.map((l) => ({
             id: l.id,
@@ -143,7 +148,7 @@ export async function contribution(
             line.service && line.completedAt
               ? line.service.durationMinutes * line.quantity
               : 0;
-        const groups = [total];
+        const groups = [total, unit];
         if (line.service) {
           let g = services.get(line.service.id);
           if (!g) {
@@ -174,6 +179,7 @@ export async function contribution(
   }
   return {
     completedSales,
+    units: [...units.values()].map(group => ({ ...result(group), completedSales: group.completedSales })),
     total: result(total),
     services: [...services.values()]
       .map(result)

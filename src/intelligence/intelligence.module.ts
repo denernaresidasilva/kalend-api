@@ -32,6 +32,9 @@ export class IntelligenceController {
   @Get() list(@Req() r: AuthRequest, @Query() q: Record<string, string>) {
     return this.service.report(operator(r), q);
   }
+  @Get('consolidated') consolidated(@Req() r: AuthRequest, @Query() q: Record<string, string>) {
+    return this.service.consolidated(operator(r), q);
+  }
   @Get('expenses') expenseList(
     @Req() r: AuthRequest,
     @Query() q: Record<string, string>,

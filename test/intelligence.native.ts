@@ -1,3 +1,5 @@
+import { contribution } from '../src/intelligence/contribution.js';
+import { unitCashSummary } from '../src/intelligence/unit-consolidation.js';
 import { InventoryService } from '../src/operations/inventory.service.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -363,4 +365,64 @@ it('paginates every expense without recomputing operational indicators or import
   await expect(
     reports.expenses(b.actor, { cursor: one.nextExpenseCursor! }),
   ).rejects.toThrow('Cursor');
+});
+async function consolidatedFeature() {
+  await db.planFeature.create({ data: { planId: a.plan.id, code: 'multi_units', name: 'Unidades QA', enabled: true } });
+}
+async function storedUnitReceipt(tenant: typeof a, unitId: string | null, amount: number) {
+  // Storage fixtures exercise report grouping; this is not an operational DRAFT booking.
+  const cash = await db.posCashSession.create({ data: { companyId: tenant.company.id, unitId, openingCents: 0, openedById: tenant.actor.userId } });
+  const sale = await db.posSale.create({ data: { companyId: tenant.company.id, unitId, openedById: tenant.actor.userId,
+    idempotencyKey: randomUUID(), requestHash: 'QA', totalCents: amount, subtotalCents: amount,
+    status: 'PAID', finalizedAt: new Date(), finalizedById: tenant.actor.userId } });
+  const product = await db.posProduct.create({ data: { companyId: tenant.company.id, name: 'Item fictício QA', priceCents: amount } });
+  await db.posSaleLine.create({ data: { companyId: tenant.company.id, saleId: sale.id, productId: product.id, name: 'Item fictício QA', unitPriceCents: amount } });
+  await db.posReceipt.create({ data: { companyId: tenant.company.id, saleId: sale.id, cashSessionId: cash.id,
+    idempotencyKey: randomUUID(), amountCents: amount, method: 'CASH', recordedById: tenant.actor.userId } });
+  return { sale, cash };
+}
+it('consolidates only live authorized operational units, excluding drafts and foreign tenants', async () => {
+  await consolidatedFeature();
+  const draft = await db.businessUnit.create({ data: { companyId: a.company.id, name: 'DRAFT fictício QA', slug: randomUUID() } });
+  await storedUnitReceipt(a, null, 1000); await storedUnitReceipt(a, draft.id, 9000); await storedUnitReceipt(b, null, 8000);
+  const report = await reports.consolidated(a.actor, {});
+  expect(report.units).toHaveLength(1);
+  expect(report.totals.receivedCents).toBe(1000);
+  expect(report.operational.total.valueCents).toBe(1000);
+  expect(report.operational.completedSales).toBe(1);
+  expect(report.units[0].operational?.valueCents).toBe(1000);
+  expect(report.scope).toBe('CURRENT_AUTHORIZED_UNITS');
+  await expect(reports.consolidated(a.actor, { unitId: draft.id })).rejects.toThrow('Filtro inválido');
+});
+it('groups allowed unit facts once without double counting; empty contribution scope sees no sales', async () => {
+  const draft = await db.businessUnit.create({ data: { companyId: a.company.id, name: 'Storage QA', slug: randomUUID() } });
+  await storedUnitReceipt(a, null, 1000); await storedUnitReceipt(a, draft.id, 2000); await storedUnitReceipt(b, null, 9000);
+  const main = await db.businessUnit.findFirstOrThrow({ where: { companyId: a.company.id, isDefault: true } });
+  const start = new Date(Date.now() - 86400000), end = new Date(Date.now() + 86400000);
+  const values = await db.$transaction(tx => unitCashSummary(tx, a.company.id, [main, draft], start, end));
+  expect(values.map(row => row.receivedCents).sort((left, right) => left - right)).toEqual([1000, 2000]);
+  const grouped = await db.$transaction(tx => contribution(tx, a.company.id, start, end, [null, draft.id]));
+  expect(grouped.total.valueCents).toBe(3000); expect(grouped.units).toHaveLength(2);
+  expect((await db.$transaction(tx => contribution(tx, a.company.id, start, end, []))).completedSales).toBe(0);
+});
+it('revalidates consolidated grants, report capability and plan feature without cross-unit totals', async () => {
+  await consolidatedFeature();
+  const main = await db.businessUnit.findFirstOrThrow({ where: { companyId: a.company.id, isDefault: true } });
+  const mainReceipt = await storedUnitReceipt(a, null, 3000);
+  await db.posRefund.create({ data: { companyId: a.company.id, saleId: mainReceipt.sale.id,
+    receiptId: (await db.posReceipt.findFirstOrThrow({ where: { saleId: mainReceipt.sale.id } })).id,
+    cashSessionId: mainReceipt.cash.id, idempotencyKey: randomUUID(), amountCents: 500, reason: 'Estorno QA', recordedById: a.actor.userId } });
+  await db.membership.update({ where: { id: a.actor.membershipId }, data: { role: 'ACCOUNTANT', unitAccessMode: 'SELECTED' } });
+  await db.membershipUnitAccess.create({ data: { companyId: a.company.id, membershipId: a.actor.membershipId, unitId: main.id } });
+  const actor = { ...a.actor, role: 'ACCOUNTANT' };
+  const report = await reports.consolidated(actor, {});
+  expect(report.totals.receivedCents).toBe(3000); expect(report.totals.refundedCents).toBe(500);
+  expect(report.totals.netCashFlowCents).toBe(2500); expect(report.operational.total.valueCents).toBe(2500);
+  await db.membershipUnitAccess.deleteMany({ where: { membershipId: actor.membershipId } });
+  await expect(reports.consolidated(actor, {})).rejects.toThrow('Acesso à unidade revogado');
+  await db.membership.update({ where: { id: actor.membershipId }, data: { unitAccessMode: 'ALL', restrictedCapabilities: ['reports'] } });
+  await expect(reports.consolidated(actor, {})).rejects.toThrow();
+  await db.membership.update({ where: { id: actor.membershipId }, data: { restrictedCapabilities: [] } });
+  await db.planFeature.update({ where: { planId_code: { planId: a.plan.id, code: 'multi_units' } }, data: { enabled: false } });
+  await expect(reports.consolidated(actor, {})).rejects.toThrow();
 });
