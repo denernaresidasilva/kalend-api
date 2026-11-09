@@ -146,7 +146,7 @@ export class ClientSubscriptionsController {
   @Post('reconcile') @TenantRoles('OWNER', 'ADMIN') reconcile(
     @Req() r: AuthRequest,
   ) {
-    return this.service.reconcile([r.tenant!.companyId]);
+    return this.service.runReconcile(operator(r));
   }
 }
 @Controller('operations/packages')

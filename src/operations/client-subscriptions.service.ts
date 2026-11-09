@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {
   BadRequestException,
   ConflictException,
@@ -19,6 +20,7 @@ export class ClientSubscriptionsService {
     @Inject(OperationsService) private readonly ops: OperationsService,
   ) {}
   async list(actor: Operator, own = false) {
+    await this.ops.assertRead(actor,own?['CLIENT']:['OWNER','ADMIN','RECEPTIONIST']);
     const customer = own
       ? await this.db.customerProfile.findFirst({
           where: { companyId: actor.companyId, userId: actor.userId },
@@ -80,6 +82,7 @@ export class ClientSubscriptionsService {
       actor,
       action === 'CANCEL' ? ['OWNER', 'ADMIN', 'CLIENT'] : ['OWNER', 'ADMIN'],
       async (tx) => {
+        if(actor.role!=='CLIENT')await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
         if (
           actor.role === 'CLIENT' &&
           !(await tx.posClientSubscription.findFirst({
@@ -162,7 +165,12 @@ export class ClientSubscriptionsService {
       },
     );
   }
-  async reconcile(companyIds?: string[]) {
+  async runReconcile(actor:Operator){
+    await this.ops.assertRead(actor,['OWNER','ADMIN']);
+    await assertCompanySettingsAccess(this.db,actor.companyId,actor.userId);
+    return this.reconcile([actor.companyId],actor);
+  }
+  async reconcile(companyIds?: string[], initiator?:Operator) {
     const rows = await this.db.posClientSubscription.findMany({
       where: {
         status: 'ACTIVE',
@@ -179,6 +187,7 @@ export class ClientSubscriptionsService {
         this.db.$transaction(
           async (tx) => {
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${row.companyId + ':operations'},0))::text`;
+            if(initiator)await assertCompanySettingsAccess(tx,row.companyId,initiator.userId);
             const current = await tx.posClientSubscription.findUniqueOrThrow({
               where: { id: row.id },
             });
@@ -259,6 +268,7 @@ export class ClientSubscriptionsService {
               cycle.id,
               { __clientCycleId: cycle.id, servico: row.definition.name },
             );
+            if(initiator)await tx.posAudit.create({data:{companyId:row.companyId,actorId:initiator.userId,action:'CLIENT_SUBSCRIPTION_RECONCILED',detail:{subscriptionId:row.id,cycleId:cycle.id,externalCharges:0}}});
             return true;
           },
           { isolationLevel: 'Serializable', timeout: 10000 },

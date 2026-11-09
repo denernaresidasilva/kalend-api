@@ -1,3 +1,4 @@
+import {unitScope,unitHashInput,assertNewUnitOperation} from '../units/unit-domain.js';
 import {
   BadRequestException,
   ConflictException,
@@ -27,6 +28,7 @@ export class GiftCardsService {
     @Inject(SecretVault) private readonly vault: SecretVault,
   ) {}
   async status(actor: Operator) {
+    await this.ops.assertRead(actor,cashiers);
     const sub = await this.entitlements.current(actor.companyId);
     return {
       entitled: sub.plan.features.some(
@@ -36,6 +38,7 @@ export class GiftCardsService {
     };
   }
   async list(actor: Operator, own = false) {
+    await this.ops.assertRead(actor,own?['CLIENT']:cashiers);
     if (
       (!own && !cashiers.includes(actor.role)) ||
       (own && actor.role !== 'CLIENT')
@@ -46,7 +49,7 @@ export class GiftCardsService {
         companyId: actor.companyId,
         ...(own
           ? { recipient: { userId: actor.userId }, status: { not: 'PENDING' } }
-          : {}),
+          : { sourceSale: unitScope(actor) }),
       },
       select: {
         id: true,
@@ -95,13 +98,13 @@ export class GiftCardsService {
     integer(b.amountCents, 'amountCents', 1, 100000000);
     integer(b.validityDays, 'validityDays', 1, 3650);
     const hash = digest(
-      JSON.stringify({
+      JSON.stringify(unitHashInput(actor,{
         customerId,
         recipientId,
         amountCents: b.amountCents,
         validityDays: b.validityDays,
         message,
-      }),
+      })),
     );
     return this.ops.change(actor, cashiers, async (tx) => {
       await this.entitlements.assertFeature(actor.companyId, 'gift_cards', tx);
@@ -118,6 +121,7 @@ export class GiftCardsService {
           throw new ConflictException('Chave já utilizada.');
         return this.ops.sale(tx, actor, old.id);
       }
+      await assertNewUnitOperation(tx,actor,this.entitlements);
       for (const id of [customerId, recipientId])
         if (
           !(await tx.customerProfile.findFirst({
@@ -134,6 +138,7 @@ export class GiftCardsService {
       const sale = await tx.posSale.create({
           data: {
             companyId: actor.companyId,
+            ...unitScope(actor),
             customerId,
             idempotencyKey: key,
             requestHash: hash,
@@ -196,7 +201,7 @@ export class GiftCardsService {
           companyId: actor.companyId,
           ...(actor.role === 'CLIENT'
             ? { recipient: { userId: actor.userId } }
-            : {}),
+            : { sourceSale: unitScope(actor) }),
         },
       });
       if (
@@ -233,14 +238,15 @@ export class GiftCardsService {
       throw new BadRequestException('Código inválido.');
     integer(b.amountCents, 'amountCents', 1, 100000000);
     const hash = digest(
-      JSON.stringify({
+      JSON.stringify(unitHashInput(actor,{
         saleId,
         codeHash: digest(code),
         amountCents: b.amountCents,
-      }),
+      })),
     );
     return this.ops.change(actor, cashiers, async (tx) => {
       await this.entitlements.assertFeature(actor.companyId, 'gift_cards', tx);
+      await this.ops.sale(tx,actor,saleId);
       const old = await tx.posGiftCardMovement.findUnique({
         where: {
           companyId_sourceKey: {
@@ -288,7 +294,7 @@ export class GiftCardsService {
       )
         throw new ConflictException('Resgate maior que o saldo da comanda.');
       const cash = await tx.posCashSession.findFirst({
-        where: { companyId: actor.companyId, closedAt: null },
+        where: { companyId: actor.companyId, ...unitScope(actor), closedAt: null },
       });
       if (!cash) throw new ConflictException('Abra o caixa.');
       const balance = card.balanceCents - (b.amountCents as number);

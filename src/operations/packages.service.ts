@@ -1,3 +1,6 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
+import {unitScope,unitHashInput,assertNewUnitOperation} from '../units/unit-domain.js';
+import {professionalUnitScope} from '../units/unit-catalog.js';
 import {
   BadRequestException,
   ConflictException,
@@ -25,6 +28,7 @@ export class PackagesService {
     private readonly entitlements: EntitlementsService,
   ) {}
   async status(actor: Operator) {
+    await this.ops.assertRead(actor,['OWNER','ADMIN','RECEPTIONIST']);
     const sub = await this.entitlements.current(actor.companyId);
     return {
       entitled: sub.plan.features.some(
@@ -34,6 +38,7 @@ export class PackagesService {
     };
   }
   async definitions(actor: Operator) {
+    await this.ops.assertRead(actor,['OWNER','ADMIN','RECEPTIONIST']);
     return this.db.posPackageDefinition.findMany({
       where: { companyId: actor.companyId },
       include: {
@@ -117,6 +122,7 @@ export class PackagesService {
         'Serviços duplicados ou mais de 100 sessões.',
       );
     return this.ops.change(actor, ['OWNER', 'ADMIN'], async (tx) => {
+      await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
       await this.entitlements.assertFeature(actor.companyId, 'packages', tx);
       if (
         (await tx.posPackageDefinition.count({
@@ -215,6 +221,7 @@ export class PackagesService {
   }
   async deactivate(actor: Operator, id: string) {
     return this.ops.change(actor, ['OWNER', 'ADMIN'], async (tx) => {
+      await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
       const row = await tx.posPackageDefinition.findFirst({
         where: { id, companyId: actor.companyId },
       });
@@ -239,6 +246,7 @@ export class PackagesService {
     });
   }
   async wallets(actor: Operator, own = false, customerIdValue?: unknown) {
+    await this.ops.assertRead(actor,own?['CLIENT']:['OWNER','ADMIN','RECEPTIONIST']);
     const customer = own
       ? await this.db.customerProfile.findFirst({
           where: { companyId: actor.companyId, userId: actor.userId },
@@ -252,7 +260,7 @@ export class PackagesService {
           ? { customerId: customer!.id }
           : customerIdValue
             ? { customerId: uuid(customerIdValue) }
-            : {}),
+            : {sourceSale:unitScope(actor)}),
       },
       include: {
         subscriptionCycle: {
@@ -299,6 +307,7 @@ export class PackagesService {
       take: 200,
     });
     return rows.map((w) => {
+      const {sourceSale: _fundingSource,...visible}=w;
       const now = new Date(),
         cycleUsable =
           !w.subscriptionCycle ||
@@ -324,7 +333,7 @@ export class PackagesService {
           .filter((s) => s.state === 'CONSUMED')
           .reduce((n, s) => n + s.valueCents, 0);
       return {
-        ...w,
+        ...visible,
         status:
           w.status === 'ACTIVE' && w.expiresAt <= new Date()
             ? 'EXPIRED'
@@ -351,7 +360,7 @@ export class PackagesService {
       key = uuid(b.idempotencyKey),
       requestHash = createHash('sha256')
         .update(
-          JSON.stringify({ purpose: 'PACKAGE', definitionId, customerId }),
+          JSON.stringify(unitHashInput(actor,{ purpose: 'PACKAGE', definitionId, customerId })),
         )
         .digest('hex');
     return this.ops.change(
@@ -372,6 +381,7 @@ export class PackagesService {
             throw new ConflictException('Chave já utilizada.');
           return this.ops.sale(tx, actor, old.id);
         }
+        await assertNewUnitOperation(tx,actor,this.entitlements);
         const definition = await tx.posPackageDefinition.findFirst({
           where: {
             id: definitionId,
@@ -392,6 +402,7 @@ export class PackagesService {
         const sale = await tx.posSale.create({
           data: {
             companyId: actor.companyId,
+            ...unitScope(actor),
             customerId,
             idempotencyKey: key,
             requestHash,
@@ -428,7 +439,7 @@ export class PackagesService {
       sessionId = uuid(b.sessionId),
       key = uuid(b.idempotencyKey),
       hash = createHash('sha256')
-        .update(JSON.stringify({ lineId, sessionId }))
+        .update(JSON.stringify(unitHashInput(actor,{ lineId, sessionId })))
         .digest('hex');
     return this.ops.change(
       actor,
@@ -446,10 +457,11 @@ export class PackagesService {
         if (old) {
           if (old.requestHash !== hash)
             throw new ConflictException('Chave já utilizada.');
+          await this.ops.sale(tx,actor,old.saleId);
           return old;
         }
         const line = await tx.posSaleLine.findFirst({
-          where: { id: lineId, companyId: actor.companyId, voidedAt: null },
+          where: { id: lineId, companyId: actor.companyId, sale:unitScope(actor), voidedAt: null },
         });
         if (
           !line ||
@@ -466,10 +478,7 @@ export class PackagesService {
               id: line.professionalId,
               companyId: actor.companyId,
               active: true,
-              membership: {
-                isActive: true,
-                role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] },
-              },
+              ...professionalUnitScope(actor.unitId??null),
               services: { some: { serviceId: line.serviceId } },
             },
           }))
@@ -595,6 +604,7 @@ export class PackagesService {
           where: { id: useId, companyId: actor.companyId },
         });
         if (!use) throw new NotFoundException();
+        await this.ops.sale(tx,actor,use.saleId);
         if (use.status === 'RELEASED') return use;
         if (use.status !== 'RESERVED')
           throw new ConflictException('A sessão já foi consumida.');
@@ -629,6 +639,9 @@ export class PackagesService {
       if (old) {
         if (old.useId !== useId || old.reason !== reason)
           throw new ConflictException('Chave já utilizada.');
+        const original=await tx.posPackageUse.findFirst({where:{id:useId,companyId:actor.companyId}});
+        if(!original)throw new NotFoundException();
+        await this.ops.sale(tx,actor,original.saleId);
         return old;
       }
       const use = await tx.posPackageUse.findFirst({
