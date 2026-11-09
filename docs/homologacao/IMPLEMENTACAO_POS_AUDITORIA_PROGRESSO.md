@@ -480,3 +480,13 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 
 - Smoke IA3/3 e base7PASS (`/tmp/kalend-qa-integrated-C5VZK7/assistant-smoke.json`), failures vazio, cluster8aGpf9 parado. Formulário real, probe real de catálogo com preços canônicos, ativação sem provedor recusada, métricas externas null, perfis/empresas/argumentos e8larguras aprovados. externalAiHomologated=false; nenhuma conversa/mensagem remota executada.
 - Nativo98/98, tsc/lint API aprovados. Próxima tarefa concreta: vínculo da unidade à origem dos eventos operacionais/Outbox e revalidação no worker, mantendo compatibilidade legada e direitos pessoais. Depois pré-pagos/benefícios, UI e demais etapas antes de qualquer ativação adicional ou publicação.
+
+## Registro intermediário26 — links operacionais preservam unidade
+
+- IA preservada API `6fcca89`, sem push. Identificado por contrato/código: sanitizadores de oportunidade aceitavam somente opportunity e rejeitavam unit; o inbox Web também não aceitava sequer a rota de oportunidade já gerada pela API. Isso removeria o destino/mandaria Push à conta em vez da unidade correta.
+- Corrigidos gerador/sanitizador API, inbox Web e Service Worker para destino relativo estrito com opportunity UUID e unitSlug opcional. Contexto da unidade vinculado à variável privada produzida pelo matcher; IDs/unidades divergentes, duplicação de parâmetros, redirects, fragmentos e travessia são recusados. Link continua revalidado pela agenda pública/identidade; não reserva horário.
+- Testes dirigidos API25/25 (`/tmp/kalend-unit-opportunity-api-unit2.log`) e Web69/69 (`/tmp/kalend-unit-opportunity-web-test1.log`), incluindo execução real do handler notificationclick em ambiente de teste do SW. Não é recebimento Push em aparelho nem entrega externa. Lints API/Web sem erros; regressão PG de PDV/espera em `/tmp/kalend-unit-opportunity-native1.log` a confirmar.
+- Próxima tarefa: Outbox com contexto de unidade derivado da origem e revalidado antes da expansão/envio/inbox. Preservar legado principal e avisos globais de clube, sem reescrever dados financeiros. Operação adicional continua DRAFT/bloqueada.
+- Critério adicional de release: não permitir ativação operacional de filiais durante coexistência de versões API que ignorem unidade. A publicação final deve atestar todos os processos API na revisão nova antes de liberar essa capacidade. Não usar rollback de código legado com unidades ativas sem recuperação compatível.
+
+- Regressão de espera/PDV fechada69/69 (`/tmp/kalend-unit-opportunity-native1.log`), clusteroztkm4 parado. Links legados principais e novas recusas/canonicalização mantêm a jornada financeira/espera anterior. Sem alteração de schema nesta correção.

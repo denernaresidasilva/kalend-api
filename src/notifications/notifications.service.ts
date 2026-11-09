@@ -1,4 +1,4 @@
-import { waitlistLink } from '../bookings/waitlist-link.js';
+import { waitlistLink, safeWaitlistPath } from '../bookings/waitlist-link.js';
 import { OPERATIONAL_EVENTS, OPERATIONAL_LABELS, operationalEvent } from '../communication/operational-events.js';
 import {
   BadRequestException,
@@ -15,7 +15,7 @@ import { communicationEventScope } from '../communication/event-scope.js';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export function safeNotificationUrl(value: unknown): string | null {
-  if(typeof value==='string'&&/^\/agendar\/[a-z0-9-]{1,100}\?opportunity=[a-f0-9-]{36}$/i.test(value))return value;
+  const waitlist=safeWaitlistPath(value);if(waitlist)return waitlist;
   return typeof value === 'string' &&
     [
       '/conta',

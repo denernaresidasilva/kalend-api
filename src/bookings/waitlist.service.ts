@@ -600,6 +600,7 @@ export class WaitlistService {
                       offer.id,
                       {
                         __opportunityId: offer.id,
+                        ...(entry.unit?{__unitSlug:entry.unit.slug}:{}),
                         servico: entry.service.name,
                         horario: new Intl.DateTimeFormat('pt-BR', {
                           timeZone: cfg.company.timezone,
