@@ -502,3 +502,11 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - Próxima ação exata: fechar novo PostgreSQL70casos/tsc/lint, corrigir falhas, preservar snapshot local. Depois escopar jobs de follow-up e execução manual à unidade autorizada, controles de configuração global para ADMIN limitado, benefícios/financeiro e UI operacional. Filiais adicionais continuam DRAFT e SQL de ativação não foi removido.
 
 - Fechamento Outbox: PostgreSQL70/70 (`/tmp/kalend-unit-outbox-native2.log`), cluster6sNtdy parado; API completa1020/1020 em80arquivos (`/tmp/kalend-unit-outbox-api-full1.log`), tsc/lint sem erros, diff-check limpo. Revogação e restauração de grant testadas no destinatário e inbox; nenhum envio externo efetuado. Migration aplicada somente ao cluster efêmero QA.
+
+
+## Registro intermediário28 — execução manual de follow-up
+
+- Outbox preservada em commit local `bae2c31`. Settings de automações revalidam papel/vínculo/unidade no serviço e listam jobs somente de vendas da unidade. Templates e regras continuam compartilhados pela empresa; restrição de escrita global a gestores ALL será a próxima etapa.
+- Nova execução manual runDue passa por OperationsService.change, contexto capturado da unidade, lock/transação e audit FOLLOWUP_DUE_RUN. Seleção SQL por EXISTS na venda, sem migrar ledger. Worker interno due continua varrendo empresas/unidades e não aceita contexto do cliente.
+- PostgreSQL71/71 (`/tmp/kalend-unit-followup-native1.log`), clusterLiKtu7 parado. Inclui negação de unidade inválida, tenantB sem consumo do job de A, concorrência manual/worker com um evento, trilha e negação após desativar vínculo. Tsc/lint sem erros (`/tmp/kalend-unit-followup-{tsc2,lint1}.log`). Sem push/DEV/PROD.
+- Próxima tarefa exata: impedir ADMIN SELECTED de alterar configurações de comunicação globais em todas as entradas equivalentes, mantendo OWNER/ADMINALL e testes de regressão. Depois benefícios/financeiro, seleção/contextos de UI e módulos restantes antes de ativar filiais.

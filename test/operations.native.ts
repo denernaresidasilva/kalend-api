@@ -320,3 +320,20 @@ it('binds operational delivery to its immutable source, rechecks unit grants and
  expect(await db.notification.count({where:{sourceKey:valid.id,userId:c.actor.userId}})).toBe(1);
  expect(await db.notification.count({where:{sourceKey:rejected.id}})).toBe(0);
 });
+
+it('scopes manual follow-up to the authorized unit and leaves background workers company-wide',async()=>{
+ await followedSale();
+ const job=await db.posFollowupJob.findFirstOrThrow();
+ await expect(automations.runDue({...actor(),unitId:randomUUID()})).rejects.toThrow();
+ await expect(automations.settings({...actor(),unitId:randomUUID()})).rejects.toThrow();
+ expect((await db.posFollowupJob.findUniqueOrThrow({where:{id:job.id}})).status).toBe('PENDING');
+ expect((await automations.runDue(actor(b))).checked).toBe(0);
+ expect((await automations.settings(actor())).jobs.map(j=>j.id)).toContain(job.id);
+ const results=await Promise.all([automations.runDue(actor()),automations.due([a.id])]);
+ expect(results.reduce((n,r)=>n+r.enqueued,0)).toBe(1);
+ expect(await db.globalCommunicationOutbox.count({where:{event:'OP_FOLLOW_UP'}})).toBe(1);
+ expect(await db.posAudit.count({where:{companyId:a.id,action:'FOLLOWUP_DUE_RUN'}})).toBe(1);
+ await db.membership.update({where:{id:actor().membershipId},data:{isActive:false}});
+ await expect(automations.runDue(actor())).rejects.toThrow('ativo');
+ await expect(automations.settings(actor())).rejects.toThrow('ativo');
+});

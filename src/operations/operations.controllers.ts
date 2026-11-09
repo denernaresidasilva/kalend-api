@@ -269,7 +269,7 @@ export class AutomationsController {
     return this.service.followup(operator(r), b);
   }
   @Post('run-due') @TenantRoles('OWNER', 'ADMIN') due(@Req() r: AuthRequest) {
-    return this.service.due([r.tenant!.companyId]);
+    return this.service.runDue(operator(r));
   }
   @Get('consent')
   @TenantRoles('CLIENT', 'OWNER', 'ADMIN', 'PROFESSIONAL', 'RECEPTIONIST')
