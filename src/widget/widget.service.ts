@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {
   ForbiddenException,
   Inject,
@@ -71,6 +72,7 @@ export class WidgetService {
     const data = widgetInput(input);
     return this.db.$transaction(
       async (tx) => {
+        await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
         const member = await tx.membership.findFirst({
           where: {
             id: actor.membershipId,

@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import {GUARDS_METADATA} from '@nestjs/common/constants.js';
 import type {ExecutionContext} from '@nestjs/common';
 import {CompanySettingsGuard} from './company-settings.guard.js';
+import {TenantBookingsController} from '../bookings/bookings.controller.js';
 import {TenantGuard} from '../auth/tenant.guard.js';
 import {CompanyEmailController,SystemEmailController} from '../communication/email.controller.js';
 import {CompanyEvolutionController,GlobalEvolutionController} from '../communication/evolution.controller.js';
@@ -31,4 +32,11 @@ describe('company provider settings guard',()=>{
    expect(Reflect.getMetadata(GUARDS_METADATA,controller)).not.toContain(CompanySettingsGuard);
   }
  });
+ it('requires company-wide authority for shared booking catalog writes while availability remains unit scoped',()=>{
+  for(const method of ['createService','setupFirstService','createProfessional','linkProfessionals','updateService','updateProfessional']){
+   expect(Reflect.getMetadata(GUARDS_METADATA,Object.getOwnPropertyDescriptor(TenantBookingsController.prototype,method)?.value)).toContain(CompanySettingsGuard);
+  }
+  expect(Reflect.getMetadata(GUARDS_METADATA,Object.getOwnPropertyDescriptor(TenantBookingsController.prototype,'availability')?.value)??[]).not.toContain(CompanySettingsGuard);
+ });
+
 });

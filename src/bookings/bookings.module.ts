@@ -1,3 +1,4 @@
+import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import {UnitsModule} from '../units/units.module.js';
 import { DepositPoliciesService } from './deposit-contract.js';
 import { ReschedulingService } from './rescheduling.service.js';
@@ -17,7 +18,7 @@ import { BookingsService } from './bookings.service.js';
 @Module({
   imports: [AuthModule, BillingModule, OperationsModule,UnitsModule],
   controllers: [DepositPoliciesController,PublicConfirmationsController,TenantConfirmationsController,PublicWaitlistController,TenantWaitlistController,BookingCancellationController,PublicBookingsController, TenantBookingsController],
-  providers: [DepositPoliciesService,ReschedulingService,ConfirmationsService,WaitlistService, BookingsService, BookingEventsService, CustomerAccessService],
+  providers: [CompanySettingsGuard,DepositPoliciesService,ReschedulingService,ConfirmationsService,WaitlistService, BookingsService, BookingEventsService, CustomerAccessService],
   exports:[BookingsService,WaitlistService,ConfirmationsService],
 })
 export class BookingsModule {}

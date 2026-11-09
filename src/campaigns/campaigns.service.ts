@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import { assertUnitAccess } from '../units/unit-domain.js';
 import { hasControlCharacters } from '../common/control-text.js';
 import {
@@ -74,6 +75,7 @@ export class CampaignsService {
       { ...actor, requiredCapabilities: ['reports'] },
       ['OWNER', 'ADMIN'],
       async (tx) => {
+        await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
         await this.entitlements.assertFeature(
           actor.companyId,
           CAMPAIGN_FEATURE,
@@ -124,6 +126,7 @@ export class CampaignsService {
       { ...actor, requiredCapabilities: ['reports'] },
       ['OWNER', 'ADMIN'],
       async (tx) => {
+        await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
         await this.entitlements.assertFeature(
           actor.companyId,
           CAMPAIGN_FEATURE,

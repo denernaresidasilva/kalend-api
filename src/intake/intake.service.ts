@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { openIntakeContent } from './intake-content.js';
 import {
@@ -110,6 +111,7 @@ export class IntakeService {
       d = intakeDefinition(b.definition),
       digest = intakeDefinitionDigest(d);
     return this.write(actor, ['OWNER', 'ADMIN'], async (tx) => {
+        await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
       const old = await tx.intakeForm.findFirst({
         where: { id, companyId: actor.companyId },
         include: {
@@ -164,6 +166,7 @@ export class IntakeService {
     const d = intakeDefinition(b.definition),
       digest = intakeDefinitionDigest(d);
     return this.write(actor, ['OWNER', 'ADMIN'], async (tx) => {
+        await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
       const form = await tx.intakeForm.findFirst({
         where: { id, companyId: actor.companyId },
       });
@@ -207,6 +210,7 @@ export class IntakeService {
     if (typeof b.active !== 'boolean') throw new BadRequestException();
     const active = b.active;
     return this.write(actor, ['OWNER', 'ADMIN'], async (tx) => {
+        await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
       if (
         !(await tx.intakeForm.findFirst({
           where: { id, companyId: actor.companyId },

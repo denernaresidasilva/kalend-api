@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import {
@@ -189,6 +190,7 @@ export class ReviewsService {
       { ...actor, requiredCapabilities: [] },
       ['OWNER', 'ADMIN'],
       async (tx) => {
+        await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
         await this.reader(tx, actor, ['OWNER', 'ADMIN']);
         const row = await tx.reviewSettings.upsert({
           where: { companyId: actor.companyId },

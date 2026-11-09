@@ -1,3 +1,4 @@
+import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import {UnitGuard} from '../units/unit.guard.js';
 import { Body, Controller, ForbiddenException, UnauthorizedException, Get, Header, Sse, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service.js';
@@ -80,10 +81,12 @@ export class TenantBookingsController {
   professionals(@Req() req: AuthRequest) { return this.service.professionals(req.tenant!.companyId); }
 
   @Patch('services/:id')
+  @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   updateService(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) { return this.service.updateService(req.tenant!.companyId, id, body); }
 
   @Patch('professionals/:id')
+  @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   updateProfessional(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) { return this.service.updateProfessional(req.tenant!.companyId, id, body); }
 
@@ -135,18 +138,21 @@ export class TenantBookingsController {
   }
 
   @Post('services')
+  @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   createService(@Req() req: AuthRequest, @Body() body: unknown) {
     return this.service.createService(req.tenant!.companyId, body);
   }
 
   @Post('setup/first-service')
+  @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   setupFirstService(@Req() req: AuthRequest, @Body() body: unknown) {
     return this.service.setupFirstService(req.tenant!.companyId, body);
   }
 
   @Post('professionals')
+  @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   createProfessional(@Req() req: AuthRequest, @Body() body: unknown) {
     return this.service.createProfessional(req.tenant!.companyId, body);
@@ -159,6 +165,7 @@ export class TenantBookingsController {
   }
 
   @Post('services/:id/professionals')
+  @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   linkProfessionals(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
     return this.service.linkProfessionalServices(req.tenant!.companyId, id, body);

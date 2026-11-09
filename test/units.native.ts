@@ -2529,3 +2529,45 @@ test('unit access audit failure rolls mode and grants back atomically',async()=>
   expect(await db.membershipUnitAccess.count({where:{membershipId:target.member.id}})).toBe(0);
  }finally{await pool.query('DROP TRIGGER qa_unit_access_audit_fail ON "AdministrativeAudit";DROP FUNCTION qa_unit_access_audit_fail()');}
 });
+test('branch-limited admins can move authorized stock but cannot mutate company-wide commercial and clinical settings',async()=>{
+ const {LoyaltyService}=await import('../src/operations/loyalty.service.js'),{ReviewsService}=await import('../src/reviews/reviews.service.js'),{CampaignsService}=await import('../src/campaigns/campaigns.service.js'),{IntakeService}=await import('../src/intake/intake.service.js'),{SecretVault}=await import('../src/billing/secret-vault.js'),{WidgetService}=await import('../src/widget/widget.service.js'),{DepositPoliciesService}=await import('../src/bookings/deposit-contract.js');
+ const ops=new OperationsService(db as never,rights),inventory=new InventoryService(db as never,ops,rights),loyalty=new LoyaltyService(db as never,ops),reviews=new ReviewsService(db as never,rights,ops),campaigns=new CampaignsService(db as never,rights,ops),intake=new IntakeService(db as never,ops,rights,new SecretVault()),widget=new WidgetService(db as never,rights),deposit=new DepositPoliciesService(db as never,ops);
+ for(const code of ['inventory','advanced_intake','advanced_campaigns','booking_widget','verified_reviews'])await db.planFeature.create({data:{planId:a.plan.id,code,name:'Configuração QA',enabled:true}});
+ const target=await accessMember(),main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.company.id,isDefault:true}});
+ const product=await ops.createProduct(a.actor,{name:'SKU global QA',priceCents:100}),service=await db.service.create({data:{companyId:a.company.id,name:'Serviço global QA',durationMinutes:30,priceCents:100}});
+ const config={stockManaged:true,minimumMilli:0,costCents:10,priceCents:100,unit:'UN',reason:'QA configuração'};
+ await inventory.configure(a.actor,product.id,config);
+ const definition={title:'Ficha global QA',retentionDays:30,consentText:'Consentimento fictício para teste de configuração.',fields:[{id:'note',label:'Observação QA',type:'TEXT',required:true}]};
+ const form=await intake.create(a.actor,{id:randomUUID(),definition});
+ const campaign=await campaigns.create(a.actor,{idempotencyKey:randomUUID(),name:'Campanha global QA',utmSource:'qa',utmMedium:'test',utmCampaign:'global'});
+ await unitAccess.save(a.actor,target.member.id,{expected:{mode:'ALL',unitIds:[]},policy:{mode:'SELECTED',unitIds:[main.id]},reason:'ACCESS_REVIEW'});
+ const manager=target.actor;
+ const denied=[
+  ()=>ops.createProduct(manager,{name:'Proibido QA',priceCents:1}),
+  ()=>ops.createCoupon(manager,{code:'QA_GLOBAL',fixedCents:1}),
+  ()=>inventory.reference(manager,{type:'CATEGORY',name:'Proibida QA'}),
+  ()=>inventory.configure(manager,product.id,{...config,priceCents:200}),
+  ()=>inventory.recipe(manager,service.id,{reason:'QA alteração de receita global',materials:[{productId:product.id,quantityMilli:1000}]}),
+  ()=>loyalty.configure(manager,{enabled:true,spendCents:100,points:1,minPaidCents:1,referralPoints:0}),
+  ()=>reviews.configure(manager,{publicEnabled:true}),
+  ()=>campaigns.create(manager,{idempotencyKey:randomUUID(),name:'Proibida QA',utmSource:'qa',utmMedium:'test',utmCampaign:'denied'}),
+  ()=>campaigns.state(manager,campaign.id,{active:false}),
+  ()=>intake.create(manager,{id:randomUUID(),definition}),
+  ()=>intake.revise(manager,form.id,{expectedVersion:1,definition:{...definition,title:'Alteração proibida QA'}}),
+  ()=>intake.state(manager,form.id,{active:true}),
+  ()=>widget.save(manager,{enabled:true,label:'Agendar QA',color:'#2563eb',position:'RIGHT'}),
+  ()=>deposit.draft(manager,{serviceId:service.id,enabled:false,fixedCents:10}),
+ ];
+ for(const [index,action] of denied.entries())await expect(action(),'Configuração global '+index).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ expect((await db.posProduct.findUniqueOrThrow({where:{id:product.id}})).priceCents).toBe(100);
+ expect((await db.campaign.findUniqueOrThrow({where:{id:campaign.id}})).active).toBe(true);
+ expect((await db.intakeForm.findUniqueOrThrow({where:{id:form.id}})).currentVersion).toBe(1);
+ expect(await db.posCoupon.count({where:{companyId:a.company.id}})).toBe(0);
+ expect(await db.posLoyaltySettings.count({where:{companyId:a.company.id}})).toBe(0);
+ await inventory.move(manager,{productId:product.id,type:'ENTRY',quantityMilli:1000,unitCostCents:10,lotCode:'QA autorizado',reason:'Entrada fictícia na unidade autorizada',idempotencyKey:randomUUID()});
+ expect((await inventory.dashboard(manager)).products.find(p=>p.id===product.id)?.stockMilli).toBe(1000);
+ expect(await db.posReceipt.count({where:{companyId:a.company.id}})).toBe(0);
+ await unitAccess.save(a.actor,target.member.id,{expected:{mode:'SELECTED',unitIds:[main.id]},policy:{mode:'ALL',unitIds:[]},reason:'CORRECTION'});
+ await ops.createProduct(manager,{name:'SKU autorizado QA',priceCents:1});
+ await reviews.configure(manager,{publicEnabled:true});
+});

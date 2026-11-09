@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import { unitScope, unitHashInput } from '../units/unit-domain.js';
 import {
   BadRequestException,
@@ -51,8 +52,9 @@ export class InventoryService {
         b.contact === undefined ? '' : string(b.contact, 'contact', 300);
     if (b.type !== 'CATEGORY' && b.type !== 'SUPPLIER')
       throw new BadRequestException('Tipo inválido.');
-    return this.write(actor, (tx) =>
-      b.type === 'CATEGORY'
+    return this.write(actor, async (tx) => {
+      await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
+      return b.type === 'CATEGORY'
         ? tx.posInventoryCategory.upsert({
             where: { companyId_name: { companyId: actor.companyId, name } },
             create: { companyId: actor.companyId, name },
@@ -62,8 +64,8 @@ export class InventoryService {
             where: { companyId_name: { companyId: actor.companyId, name } },
             create: { companyId: actor.companyId, name, contact },
             update: { contact },
-          }),
-    );
+          });
+    });
   }
   async configure(actor: Operator, id: string, input: unknown) {
     const b = object(input, [
@@ -88,6 +90,7 @@ export class InventoryService {
       barcode = b.barcode ? string(b.barcode, 'barcode', 80) : null,
       categoryId = b.categoryId ? uuid(b.categoryId) : null;
     return this.write(actor, async (tx) => {
+      await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
       const product = await tx.posProduct.findFirst({
         where: { id, companyId: actor.companyId },
         include: { packageDefinition: true, giftCard: true },
@@ -169,6 +172,7 @@ export class InventoryService {
     if (new Set(materials.map((m) => m.productId)).size !== materials.length)
       throw new BadRequestException('Material repetido.');
     return this.write(actor, async (tx) => {
+      await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
       if (
         !(await tx.service.findFirst({
           where: { id: serviceId, companyId: actor.companyId },

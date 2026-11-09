@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {catalogScope,professionalUnitScope} from '../units/unit-catalog.js';
 import {unitScope,unitHashInput,assertUnitAccess,assertNewUnitOperation} from '../units/unit-domain.js';
 import {startResourceUse,finishResourceUse} from '../resources/resource-domain.js';
@@ -86,7 +87,7 @@ export class OperationsService {
   }
   async createProduct(actor: Operator, input: unknown) {
     const body = object(input, ['name', 'priceCents']); integer(body.priceCents, 'priceCents', 0, 100_000_000);
-    return this.change(actor, managers, async tx => { const row = await tx.posProduct.create({ data: { companyId: actor.companyId, name: string(body.name, 'name', 120), priceCents: body.priceCents as number } }); await this.audit(tx, actor, 'PRODUCT_CREATED', { productId: row.id }); return row; });
+    return this.change(actor, managers, async tx => { await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);const row = await tx.posProduct.create({ data: { companyId: actor.companyId, name: string(body.name, 'name', 120), priceCents: body.priceCents as number } }); await this.audit(tx, actor, 'PRODUCT_CREATED', { productId: row.id }); return row; });
   }
   async createCoupon(actor: Operator, input: unknown) {
     const body = object(input, ['code', 'percentBps', 'fixedCents', 'minSubtotalCents', 'maxUses', 'expiresAt']);
@@ -98,7 +99,7 @@ export class OperationsService {
     if (body.maxUses !== undefined) integer(body.maxUses, 'maxUses', 1, 1_000_000);
     const expiresAt = body.expiresAt === undefined ? null : new Date(string(body.expiresAt, 'expiresAt', 40));
     if (expiresAt && (!Number.isFinite(expiresAt.getTime()) || expiresAt <= new Date())) throw new BadRequestException('Validade do cupom inválida.');
-    return this.change(actor, managers, async tx => { const row = await tx.posCoupon.create({ data: { companyId: actor.companyId, code, percentBps: body.percentBps as number | undefined, fixedCents: body.fixedCents as number | undefined, minSubtotalCents: body.minSubtotalCents as number | undefined, maxUses: body.maxUses as number | undefined, expiresAt } }); await this.audit(tx, actor, 'COUPON_CREATED', { couponId: row.id }); return row; });
+    return this.change(actor, managers, async tx => { await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);const row = await tx.posCoupon.create({ data: { companyId: actor.companyId, code, percentBps: body.percentBps as number | undefined, fixedCents: body.fixedCents as number | undefined, minSubtotalCents: body.minSubtotalCents as number | undefined, maxUses: body.maxUses as number | undefined, expiresAt } }); await this.audit(tx, actor, 'COUPON_CREATED', { couponId: row.id }); return row; });
   }
   async cashOpen(actor: Operator, input: unknown) {
     const body = object(input, ['openingCents']); integer(body.openingCents, 'openingCents', 0, 100_000_000);

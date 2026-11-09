@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {
   BadRequestException,
   Inject,
@@ -103,6 +104,7 @@ export class DepositPoliciesService {
       percentBps = b.percentBps === undefined ? null : (b.percentBps as number),
       fixedCents = b.fixedCents === undefined ? null : (b.fixedCents as number);
     return this.ops.change(actor, ['OWNER', 'ADMIN'], async (tx) => {
+        await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
       const service = await tx.service.findFirst({
         where: { id: serviceId, companyId: actor.companyId },
       });
