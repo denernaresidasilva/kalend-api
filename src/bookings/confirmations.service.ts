@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import { unitScope } from '../units/unit-domain.js';
 import {
   BadRequestException,
@@ -67,6 +68,7 @@ export class ConfirmationsService {
     for (const n of b.reminderMinutes)
       integer(n, 'reminderMinutes', 1, Number(b.leadMinutes) - 1);
     return this.ops.change(actor, ['OWNER', 'ADMIN'], async (tx) => {
+      await assertCompanySettingsAccess(tx, actor.companyId, actor.userId);
       const data = {
         enabled: b.enabled as boolean,
         leadMinutes: b.leadMinutes as number,

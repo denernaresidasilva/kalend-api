@@ -59,6 +59,7 @@ export function authDatabase(passwordHash: string) {
       userId: MEMBER_ID,
       companyId: COMPANY_ID,
       role: 'OWNER',
+      unitAccessMode: 'ALL',
       isActive: true,
       company: {
         id: COMPANY_ID,
@@ -74,6 +75,7 @@ export function authDatabase(passwordHash: string) {
       userId: MEMBER_ID,
       companyId: OTHER_COMPANY_ID,
       role: 'PROFESSIONAL',
+      unitAccessMode: 'ALL',
       isActive: true,
       company: {
         id: OTHER_COMPANY_ID,
@@ -187,6 +189,15 @@ export function authDatabase(passwordHash: string) {
       }),
     },
     membership: {
+      findFirst: vi.fn(async ({where}) => memberships.find(m =>
+        (!where.companyId || m.companyId === where.companyId) &&
+        (!where.userId || m.userId === where.userId) &&
+        (where.isActive === undefined || m.isActive === where.isActive) &&
+        (!where.role || (typeof where.role === 'string' ? m.role === where.role : where.role.in.includes(m.role))) &&
+        (!where.user?.isActive || users.some(u=>u.id===m.userId && u.isActive)) &&
+        (!where.company?.isActive || m.company.isActive) &&
+        (!where.company?.administrativeStatus || m.company.administrativeStatus === where.company.administrativeStatus)
+      ) ?? null),
       findMany: vi.fn(async ({ where }) =>
         memberships.filter((m) => m.userId === where.userId && m.isActive),
       ),
@@ -224,6 +235,7 @@ export function authDatabase(passwordHash: string) {
     }
     for (const m of memberships) {
       m.isActive = true;
+      m.unitAccessMode = 'ALL';
       m.company.isActive = true;
       m.company.administrativeStatus = 'ACTIVE';
       m.company.status = m.companyId === COMPANY_ID ? 'ACTIVE' : 'TRIAL';

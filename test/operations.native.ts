@@ -337,3 +337,30 @@ it('scopes manual follow-up to the authorized unit and leaves background workers
  await expect(automations.runDue(actor())).rejects.toThrow('ativo');
  await expect(automations.settings(actor())).rejects.toThrow('ativo');
 });
+
+import {CompanyCommunicationTemplates} from '../src/communication/company-templates.js';
+it('denies company-wide communication changes to branch-limited admins through equivalent entries',async()=>{
+ const main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.id,isDefault:true}});
+ const templates=new CompanyCommunicationTemplates(db as never,{ensure:async()=>0} as never);
+ const input={enabled:true,content:{subject:'QA',text:'Olá {{nome}}'}};
+ await templates.save(a.id,'OWNER_WELCOME','EMAIL',input,actor().userId);
+ await db.membership.update({where:{id:actor().membershipId},data:{role:'ADMIN',unitAccessMode:'SELECTED'}});
+ await db.membershipUnitAccess.create({data:{companyId:a.id,membershipId:actor().membershipId,unitId:main.id}});
+ const manager={...actor(),role:'ADMIN'};
+ // The administrator still has actual operational access to main, but not global configuration rights.
+ await ops.assertRead(manager,['ADMIN']);
+ const before=await db.companyCommunicationTemplate.findMany({where:{companyId:a.id}});
+ await expect(automations.template(manager,{event:'OP_SALE_PAID',channel:'PUSH',enabled:true})).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await expect(automations.followup(manager,{serviceId:a.service.id,delayMinutes:1,enabled:true})).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await expect(waitlist.settings(manager,{enabled:true,opportunityMinutes:5,cancelOnConfirmation:true})).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await expect(confirmations.settings(manager,{enabled:true,leadMinutes:10080,responseMinutes:60,reminderMinutes:[],channels:['PUSH'],noResponseRule:'NONE'})).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await expect(templates.save(a.id,'OWNER_WELCOME','EMAIL',{...input,enabled:false},manager.userId)).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await expect(templates.restore(a.id,'OWNER_WELCOME','EMAIL',manager.userId)).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ expect(await db.companyCommunicationTemplate.findMany({where:{companyId:a.id}})).toEqual(before);
+ expect(await db.posServiceFollowup.count()).toBe(0);
+ await db.membership.update({where:{id:manager.membershipId},data:{unitAccessMode:'ALL'}});
+ await automations.template(manager,{event:'OP_SALE_PAID',channel:'PUSH',enabled:true});
+ await templates.restore(a.id,'OWNER_WELCOME','EMAIL',manager.userId);
+ await db.membership.update({where:{id:manager.membershipId},data:{isActive:false}});
+ await expect(templates.save(a.id,'OWNER_WELCOME','EMAIL',input,manager.userId)).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+});

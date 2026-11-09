@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {catalogScope,professionalUnitScope} from '../units/unit-catalog.js';
 import {assertNewUnitOperation} from '../units/unit-domain.js';
 import { unitScope } from '../units/unit-domain.js';
@@ -210,6 +211,7 @@ export class WaitlistService {
       throw new BadRequestException('Configuração inválida.');
     integer(b.opportunityMinutes, 'opportunityMinutes', 5, 1440);
     return this.ops.change(actor, ['OWNER', 'ADMIN'], async (tx) => {
+      await assertCompanySettingsAccess(tx, actor.companyId, actor.userId);
       const data = {
         enabled: b.enabled as boolean,
         opportunityMinutes: b.opportunityMinutes as number,

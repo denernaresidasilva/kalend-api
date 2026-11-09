@@ -1,3 +1,4 @@
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {
   BadRequestException,
   Inject,
@@ -71,6 +72,7 @@ export class CompanyCommunicationTemplates {
     const content = templateContent(data.content, channel, event);
     await this.defaults.ensure();
     return this.db.$transaction(async (tx) => {
+      await assertCompanySettingsAccess(tx, companyId, actorId);
       const row = await tx.companyCommunicationTemplate.upsert({
         where: {
           companyId_event_channel: { companyId, event, channel },
@@ -99,6 +101,7 @@ export class CompanyCommunicationTemplates {
     const channel = channelValue as Channel;
     await this.defaults.ensure();
     return this.db.$transaction(async (tx) => {
+      await assertCompanySettingsAccess(tx, companyId, actorId);
       const deleted = await tx.companyCommunicationTemplate.deleteMany({
         where: { companyId, event, channel },
       });

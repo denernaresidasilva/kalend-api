@@ -314,4 +314,24 @@ describe('authoritative trial access without scheduler (HTTP, simulated persiste
       .send({})
       .expect(201);
   });
+  it('rechecks company-wide provider authority for branch-limited admins over HTTP',async()=>{
+    vi.setSystemTime(deadline.getTime()-60000);
+    const membership=fixture.memberships[0];
+    membership.role='ADMIN'; membership.unitAccessMode='SELECTED';
+    try {
+      const cookie=await login(); await select(cookie);
+      for(const path of ['/company/communication/email','/company/communication/evolution/status']){
+        const denied=await request(app.getHttpServer()).get(path).set('Cookie',cookie).expect(403);
+        expect(denied.body.code).toBe('COMPANY_SETTINGS_ACCESS_REQUIRED');
+      }
+      const denied=await request(app.getHttpServer()).post('/company/communication/evolution/prepare').set('Cookie',cookie).set('Origin',origin).send({}).expect(403);
+      expect(denied.body.code).toBe('COMPANY_SETTINGS_ACCESS_REQUIRED');
+      membership.unitAccessMode='ALL';
+      // Same existing session is rechecked; absent provider configuration still yields the established 503.
+      await request(app.getHttpServer()).get('/company/communication/evolution/status').set('Cookie',cookie).expect(503);
+      membership.unitAccessMode='SELECTED';
+      await request(app.getHttpServer()).get('/company/communication/evolution/status').set('Cookie',cookie).expect(403);
+    } finally {membership.role='OWNER';membership.unitAccessMode='ALL';}
+  });
+
 });

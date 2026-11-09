@@ -1,3 +1,4 @@
+import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import {
   Body,
   Controller,
@@ -52,7 +53,7 @@ export class SystemEmailController extends EmailControllerBase {
   }
 }
 @Controller('company/communication/email')
-@UseGuards(TenantGuard)
+@UseGuards(TenantGuard, CompanySettingsGuard)
 @TenantRoles('OWNER', 'ADMIN')
 export class CompanyEmailController extends EmailControllerBase {
   protected context(req: AuthRequest): EmailContext {

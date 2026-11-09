@@ -1,3 +1,4 @@
+import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import { EvolutionClient } from './evolution-client.js';
 import { EvolutionService } from './evolution.js';
 import {
@@ -240,6 +241,7 @@ export class CompanyCommunicationTemplatesController {
     PushController,
   ],
   providers: [
+    CompanySettingsGuard,
     EvolutionClient,
     EvolutionService,
     EmailService,

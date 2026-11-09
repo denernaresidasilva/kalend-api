@@ -18,7 +18,7 @@ describe('company communication templates', () => {
   it('upserts by trusted companyId + event + channel without accepting companyId in body', async () => {
     const upsert = vi.fn().mockResolvedValue({ id: 'override', revision: 1, enabled: true });
     const log = vi.fn();
-    const tx = { companyCommunicationTemplate: { upsert }, globalCommunicationLog: { create: log } };
+    const tx = { membership: { findFirst: vi.fn().mockResolvedValue({role:'OWNER',unitAccessMode:'ALL'}) }, companyCommunicationTemplate: { upsert }, globalCommunicationLog: { create: log } };
     const db = { $transaction: vi.fn(async (fn) => fn(tx)) };
     const defaults = { ensure: vi.fn().mockResolvedValue(0) };
     const service = new CompanyCommunicationTemplates(db as never, defaults as never);
@@ -70,7 +70,7 @@ describe('company communication templates', () => {
     const deleteMany = vi.fn().mockResolvedValue({ count: 1 });
     const global = vi.fn().mockResolvedValue({ enabled: true, content: { subject: 'global', text: 'global' }, revision: 1 });
     const log = vi.fn();
-    const tx = { companyCommunicationTemplate: { deleteMany }, globalCommunicationTemplate: { findUnique: global }, globalCommunicationLog: { create: log } };
+    const tx = { membership: { findFirst: vi.fn().mockResolvedValue({role:'OWNER',unitAccessMode:'ALL'}) }, companyCommunicationTemplate: { deleteMany }, globalCommunicationTemplate: { findUnique: global }, globalCommunicationLog: { create: log } };
     const service = new CompanyCommunicationTemplates({ $transaction: vi.fn(async (fn) => fn(tx)) } as never, { ensure: vi.fn() } as never);
     const restored = await service.restore(companyId, 'OWNER_WELCOME', 'EMAIL', actorId);
     expect(deleteMany).toHaveBeenCalledWith({ where: { companyId, event: 'OWNER_WELCOME', channel: 'EMAIL' } });

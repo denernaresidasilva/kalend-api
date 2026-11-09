@@ -1,3 +1,4 @@
+import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import {
   Body,
   Controller,
@@ -89,7 +90,7 @@ abstract class EvolutionController {
   }
 }
 @Controller('company/communication/evolution')
-@UseGuards(TenantGuard)
+@UseGuards(TenantGuard, CompanySettingsGuard)
 @TenantRoles('OWNER', 'ADMIN')
 export class CompanyEvolutionController extends EvolutionController {
   protected override context(req: AuthRequest): string {
