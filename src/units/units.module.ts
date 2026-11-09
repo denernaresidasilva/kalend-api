@@ -1,3 +1,4 @@
+import { UnitReleaseRuntime } from './unit-release-runtime.js';
 import {UnitAccessService} from './unit-access.service.js';
 import { UnitGuard, StaffUnitGuard } from './unit.guard.js';
 import { AuthGuard } from '../auth/auth.guard.js';
@@ -49,6 +50,9 @@ export class UnitsController {
   @Post('drafts') create(@Req() req: AuthRequest, @Body() body: unknown) {
     return this.service.createDraft(operator(req), body);
   }
+  @Post(':id/state') state(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
+    return this.service.state(operator(req), id, body);
+  }
   @Post(':id/name') rename(
     @Req() req: AuthRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -82,7 +86,7 @@ export class UnitSessionController {
 @Module({
   imports: [BillingModule],
   controllers: [UnitsController, UnitSessionController],
-  providers: [UnitAccessService, UnitsService, UnitSessionService, UnitGuard, StaffUnitGuard],
+  providers: [UnitReleaseRuntime, UnitAccessService, UnitsService, UnitSessionService, UnitGuard, StaffUnitGuard],
   exports: [UnitSessionService, UnitGuard, StaffUnitGuard],
 })
 export class UnitsModule {}

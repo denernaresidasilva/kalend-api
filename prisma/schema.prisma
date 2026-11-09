@@ -2332,3 +2332,12 @@ model PosInventoryTransferLine {
  @@unique([inMovementId,companyId])
  @@index([companyId,transferId],map:"PosInventoryTransferLine_parent")
 }
+
+// Operational attestation is written by a verified release procedure, never tenant HTTP input.
+model UnitScopeRelease {
+ revision String @id @db.Char(40)
+ webRevision String @db.Char(40)
+ protocol Int
+ manifestSha256 String @db.Char(64)
+ verifiedAt DateTime @default(now())
+}

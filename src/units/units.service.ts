@@ -1,3 +1,4 @@
+import { UnitReleaseRuntime } from './unit-release-runtime.js';
 import {
   BadRequestException,
   ConflictException,
@@ -5,6 +6,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -33,6 +35,7 @@ export class UnitsService {
   constructor(
     @Inject(PrismaService) private readonly db: PrismaService,
     @Inject(EntitlementsService) private readonly rights: EntitlementsService,
+    @Optional() @Inject(UnitReleaseRuntime) private readonly runtime: UnitReleaseRuntime = new UnitReleaseRuntime(),
   ) {}
   private async owner(tx: Prisma.TransactionClient, actor: Operator) {
     if (
@@ -79,8 +82,56 @@ export class UnitsService {
       current: await this.db.businessUnit.count({
         where: { companyId: actor.companyId, archivedAt: null },
       }),
-      additionalOperationalUnitsReady: false,
+      additionalOperationalUnitsReady: Boolean(await this.runtime.confirmed(this.db)),
     };
+  }
+  async state(actor: Operator, id: string, input: unknown) {
+    uuid(id);
+    const body = object(input, ['active', 'expectedActive', 'expectedActivatedAt', 'reason']);
+    if (typeof body.active !== 'boolean' || typeof body.expectedActive !== 'boolean' ||
+        !(body.expectedActivatedAt === null || (typeof body.expectedActivatedAt === 'string' &&
+          Number.isFinite(Date.parse(body.expectedActivatedAt)) && new Date(body.expectedActivatedAt).toISOString() === body.expectedActivatedAt)))
+      throw new BadRequestException('Estado esperado da unidade inválido.');
+    const reason = string(body.reason, 'reason', 500), active = body.active;
+    return withBillingConflictRetry(() => this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${actor.companyId + ':operations'},0))::text`;
+      await this.owner(tx, actor);
+      const unit = await tx.businessUnit.findFirst({ where: { id, companyId: actor.companyId, archivedAt: null } });
+      if (!unit) throw new NotFoundException('Unidade não encontrada.');
+      if (unit.isDefault) throw new ConflictException('A unidade principal permanece operacional.');
+      if (unit.active === active && unit.activatedAt) return unit;
+      if (unit.active !== body.expectedActive || (unit.activatedAt?.toISOString() ?? null) !== body.expectedActivatedAt)
+        throw new ConflictException({ code: 'UNIT_STATE_CHANGED', message: 'Estado da unidade mudou. Atualize antes de continuar.' });
+      let revision: string | null = null;
+      if (active) {
+        revision = await this.runtime.confirmed(tx);
+        if (!revision) throw new ConflictException({ code: 'UNIT_RELEASE_REQUIRED', message: 'Ativação indisponível até concluir a verificação operacional da versão.' });
+        await this.rights.assertFeature(actor.companyId, 'multi_units', tx);
+        const sub = await this.rights.current(actor.companyId, tx),
+          count = await tx.businessUnit.count({ where: { companyId: actor.companyId, active: true, archivedAt: null } });
+        if (sub.plan.maxUnits !== null && count >= sub.plan.maxUnits)
+          throw new ForbiddenException({ code: 'PLAN_LIMIT_REACHED', feature: 'units', current: count, limit: sub.plan.maxUnits, upgradeRequired: true });
+      } else {
+        if (!unit.activatedAt) throw new ConflictException('Arquive o cadastro em preparação.');
+        const scope = { companyId: actor.companyId, unitId: unit.id };
+        const pending = await tx.bookingRequest.count({ where: { ...scope, items: { some: { endsAt: { gt: new Date() } } },
+          OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } });
+        const sales = await tx.posSale.count({ where: { ...scope, status: { notIn: ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'] } } });
+        const cash = await tx.posCashSession.count({ where: { ...scope, closedAt: null } });
+        const uses = await tx.resourceUse.count({ where: { companyId: actor.companyId, endedAt: null, resource: { unitId: unit.id } } });
+        if (pending || sales || cash || uses) throw new ConflictException({ code: 'UNIT_PENDING_WORK',
+          message: 'Resolva agendamentos futuros, atendimentos e caixas abertos antes de inativar a unidade.' });
+      }
+      const audit = await tx.administrativeAudit.create({ data: { companyId: actor.companyId, actorId: actor.userId,
+        entityType: 'BUSINESS_UNIT', entityId: unit.id, action: active ? 'UNIT_ACTIVATED' : 'UNIT_DEACTIVATED',
+        detail: { before: { active: unit.active }, after: { active: active }, reason,
+          transition: active ? unit.activatedAt ? 'REACTIVATED' : 'FIRST_ACTIVATION' : 'DEACTIVATED', revision } } });
+      await tx.$queryRaw`SELECT set_config('kalend.unit_transition_audit',${audit.id},true),set_config('kalend.unit_scope_revision',${revision ?? ''},true)`;
+      const updated = await tx.businessUnit.update({ where: { id: unit.id }, data: { active: active,
+        ...(active && !unit.activatedAt ? { activatedAt: new Date() } : {}) } });
+      await tx.$queryRaw`SELECT pg_notify('kalend_booking_events',${JSON.stringify({ companyId: actor.companyId, professionalIds: [] })})::text`;
+      return updated;
+    }, { isolationLevel: 'Serializable' }));
   }
   async createDraft(actor: Operator, input: unknown) {
     const b = object(input, ['id', 'name', 'slug']),

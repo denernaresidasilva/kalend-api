@@ -1,6 +1,6 @@
 import { releaseRevision } from './common/release-identity.js';
 import { Inject } from '@nestjs/common';
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Header } from '@nestjs/common';
 import { AppService } from './app.service.js';
 import { PrismaService } from './prisma/prisma.service.js';
 
@@ -17,13 +17,17 @@ export class AppController {
   }
 
   @Get('health')
+  @Header('Cache-Control', 'no-store')
   async health() {
     await this.prisma.$queryRaw`SELECT 1`;
+    const additionalUnitHistory = Boolean(await this.prisma.businessUnit.findFirst({ where: { isDefault: false, activatedAt: { not: null } }, select: { id: true } }));
 
     return {
       status: 'ok',
       revision: releaseRevision(),
       contractVersion: 1,
+      unitScopeVersion: 1,
+      additionalUnitHistory,
       api: 'online',
       database: 'connected',
       timestamp: new Date().toISOString(),

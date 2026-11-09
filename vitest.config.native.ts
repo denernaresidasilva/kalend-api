@@ -8,6 +8,7 @@ export default defineConfig({
       'test/team-security.native.ts',
       'test/team-invitations.native.ts',
       'test/units.native.ts',
+      'test/unit-lifecycle.native.ts',
       'test/inventory-transfers.native.ts',
       'test/widget.native.ts',
       'test/campaigns.native.ts',

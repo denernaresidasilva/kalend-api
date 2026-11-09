@@ -63,9 +63,9 @@ const logs = join(root, 'logs'),
 for (const d of [logs, artifacts, smtp]) mkdirSync(d);
 const children = [],
   results = [];
-let proxy, apiProxy, db, browser;
+let proxy, apiProxy, db, browser, apiProcess, webProcess;
 const technicalScenario=process.env.KALEND_QA_SCENARIO??'full';
-if(!['full','plan-modules','intake','pwa-update','team-invitations','unit-foundation','assistant'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
+if(!['full','plan-modules','intake','pwa-update','team-invitations','unit-foundation','unit-lifecycle','assistant'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
 const inheritedPath = process.env.PATH;
 const freePort = async () => {
   const s = httpServer();
@@ -155,6 +155,19 @@ try {
     'qa-generate.log',
   );
   command('npm', ['run', 'build'], apiRoot, 'api-build.log');
+  let unitReleaseIdentities;
+  if (['full','unit-lifecycle'].includes(technicalScenario)) {
+    const identities=[];
+    for (const [repo,paths] of [[apiRoot,['src','prisma','scripts/ops','package.json','package-lock.json']],[webRoot,['app','components','lib','public','scripts/ops','package.json','package-lock.json']]]) {
+      const clean=spawnSync('git',['diff','--quiet','HEAD','--',...paths],{cwd:repo});
+      const untracked=spawnSync('git',['ls-files','--others','--exclude-standard','--',...paths],{cwd:repo,encoding:'utf8'});
+      const revision=spawnSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8'});
+      if(clean.status!==0||untracked.status!==0||untracked.stdout.split('\n').some(path=>path&&!path.split('/').includes('__pycache__'))||revision.status!==0||! /^[a-f0-9]{40}$/.test(revision.stdout.trim()))throw Error('UNIT_RELEASE_REQUIRES_COMMITTED_RUNTIME_SOURCE');
+      identities.push(revision.stdout.trim());
+    }
+    unitReleaseIdentities=identities;
+    command(process.execPath,['scripts/ops/build-identity.mjs',identities[0]],apiRoot,'unit-build-identity.log');
+  }
   // Minimal source copy. Environment files, QA identities, git metadata and old builds are excluded.
   mkdirSync(webCopy);
   for (const name of ['app', 'components', 'lib', 'public', 'types'])
@@ -593,7 +606,8 @@ try {
     await new Promise((r) => setTimeout(r, 100));
   }
   command('npm', ['run', 'build', '--', '--webpack'], webCopy, 'web-build.log');
-  launch(
+  if(unitReleaseIdentities)writeFileSync(join(webCopy,'.next/kalend-release.json'),JSON.stringify({revision:unitReleaseIdentities[1],unitScopeVersion:1}));
+  apiProcess = launch(
     process.execPath,
     [
       '--require',
@@ -603,7 +617,7 @@ try {
     root,
     'api.log',
   );
-  launch(
+  webProcess = launch(
     process.execPath,
     [
       join(webRoot, 'node_modules/next/dist/bin/next'),
@@ -804,6 +818,11 @@ try {
     if(['full','pwa-update'].includes(technicalScenario)){const {runPwaUpdateSmoke}=await import('./pwa-update.mjs');await runPwaUpdateSmoke(root);}
     if(['full','team-invitations'].includes(technicalScenario)){const {runTeamInvitationsSmoke}=await import('./team-invitations.mjs');await runTeamInvitationsSmoke(root);}
     if(['full','unit-foundation'].includes(technicalScenario)){const {runUnitFoundationSmoke}=await import('./unit-foundation.mjs');await runUnitFoundationSmoke(root);}
+    if(['full','unit-lifecycle'].includes(technicalScenario)){
+      const {attestLocalUnitRelease}=await import('./unit-release-attestation.mjs');
+      await attestLocalUnitRelease({db,env,root,apiRoot,webCopy,apiPort,webPort,apiProcess,webProcess});
+      const {runUnitLifecycleSmoke}=await import('./unit-lifecycle.mjs');await runUnitLifecycleSmoke(root);
+    }
     if(['full','assistant'].includes(technicalScenario)){const {runAssistantSmoke}=await import('./assistant.mjs');await runAssistantSmoke(root);}
     const recoveryContext = await browser.newContext({
         ignoreHTTPSErrors: true,

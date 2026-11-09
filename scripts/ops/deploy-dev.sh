@@ -58,11 +58,12 @@ else
   npm run build -- --webpack
   node --input-type=module - "$revision" <<'JS'
 import {writeFileSync} from 'node:fs';
-writeFileSync('.next/kalend-release.json',JSON.stringify({revision:process.argv[2]}));
+writeFileSync('.next/kalend-release.json',JSON.stringify({revision:process.argv[2],unitScopeVersion:1}));
 JS
   curl -fsS https://api-dev.kalend.tech/health | node --input-type=module -e 'let t="";for await(const c of process.stdin)t+=c;const h=JSON.parse(t);if(h.status!=="ok"||h.contractVersion<1||!/^([a-f0-9]{40})$/.test(h.revision??""))process.exit(1)'
   keys=.next,node_modules
 fi
+node scripts/ops/check-unit-scope-compatibility.mjs "$release" "$kind"
 legacy="$releases/legacy-$(date -u +%Y%m%dT%H%M%SZ)"
 previous=$(node --input-type=module - "$app" "$legacy" "$keys" <<'JS'
 import {prepareLayout} from './scripts/ops/release-layout.mjs';
@@ -75,6 +76,10 @@ rollback_on_exit() {
  local result=$?
  trap - EXIT INT TERM
  if [[ "$activated" = true && "$verified" != true ]]; then
+  if ! node scripts/ops/check-unit-scope-compatibility.mjs "$previous" "$kind"; then
+   echo 'UNSAFE_LEGACY_ROLLBACK_REFUSED_CURRENT_ARTIFACT_PRESERVED_REQUIRES_COMPATIBLE_RECOVERY'
+   exit "$result"
+  fi
   node --input-type=module - "$app" "$previous" <<'JS'
 import {switchRelease} from './scripts/ops/release-layout.mjs';
 switchRelease(process.argv[2],process.argv[3]);
