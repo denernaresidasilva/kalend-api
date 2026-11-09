@@ -1558,6 +1558,8 @@ model AiAssistantSettings {
  updatedAt DateTime @updatedAt
 }
 model AiToolAudit {
+ unitId String? @db.Uuid
+ unit BusinessUnit? @relation("UnitAiToolAudit",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  requestKey String?
  requestHash String?
  decision Json?
@@ -2207,6 +2209,7 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ aiToolAudits AiToolAudit[] @relation("UnitAiToolAudit")
  services UnitService[]
  professionals UnitProfessional[]
  scopedWaitlistEntry WaitlistEntry[] @relation("UnitWaitlistEntry")

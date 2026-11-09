@@ -2228,3 +2228,235 @@ test('unit review statistics and moderation exclude stored foreign-unit history 
     ).publicConsent,
   ).toBe(false);
 });
+
+test('AI tools and usage stay in the authorized unit without allowing model arguments to switch context', async () => {
+  const { AssistantService } =
+      await import('../src/assistant/assistant.service.js'),
+    { UnconfiguredAiProvider } = await import('../src/assistant/provider.js');
+  const f = await parentScopeFixture(),
+    ops = new OperationsService(db as never, rights),
+    bookings = new BookingsService(db as never, rights),
+    assistant = new AssistantService(
+      db as never,
+      ops,
+      rights,
+      bookings,
+      new UnconfiguredAiProvider(),
+    );
+  await db.planFeature.create({
+    data: {
+      planId: a.plan.id,
+      code: 'ai_assistant',
+      name: 'IA contrato QA',
+      enabled: true,
+    },
+  });
+  const service = await db.service.create({
+      data: {
+        companyId: a.company.id,
+        name: 'Preço canônico IA QA',
+        durationMinutes: 30,
+        priceCents: 1234,
+      },
+    }),
+    pro = await db.professionalProfile.create({
+      data: {
+        companyId: a.company.id,
+        membershipId: a.actor.membershipId,
+        displayName: 'Profissional IA QA',
+      },
+    });
+  await db.serviceProfessional.create({
+    data: {
+      companyId: a.company.id,
+      serviceId: service.id,
+      professionalId: pro.id,
+    },
+  });
+  const catalog = (await assistant.tools(a.actor, {
+    tool: 'catalog',
+    arguments: {},
+  })) as { services: Array<{ id: string; priceCents: number }> };
+  expect(catalog.services).toContainEqual(
+    expect.objectContaining({ id: service.id, priceCents: 1234 }),
+  );
+  expect(
+    (
+      await db.aiToolAudit.findFirstOrThrow({
+        where: { companyId: a.company.id },
+      })
+    ).unitId,
+  ).toBeNull();
+  const foreign = await db.aiToolAudit.create({
+    data: {
+      companyId: a.company.id,
+      unitId: f.draft.id,
+      actorId: a.actor.userId,
+      tool: 'catalog',
+      status: 'OK',
+      provider: 'QA_STORAGE_ONLY',
+      reservedCents: 3,
+      inputTokens: 999,
+    },
+  });
+  const dashboard = await assistant.dashboard(a.actor);
+  expect(dashboard.usage).toHaveLength(1);
+  expect(dashboard.usage[0].provider).toBe('TOOL_PROBE');
+  expect(dashboard.conversationsStarted).toBeNull();
+  await expect(
+    assistant.tools(a.actor, {
+      tool: 'catalog',
+      arguments: { unitId: f.draft.id },
+    }),
+  ).rejects.toThrow();
+  await expect(
+    assistant.tools(
+      { ...a.actor, unitId: f.draft.id },
+      { tool: 'business_info', arguments: {} },
+    ),
+  ).rejects.toThrow('Unidade');
+  await expect(
+    db.aiToolAudit.update({
+      where: { id: foreign.id },
+      data: { unitId: null },
+    }),
+  ).rejects.toThrow('Immutable operational unit');
+  const otherMain = await db.businessUnit.findFirstOrThrow({
+    where: { companyId: b.company.id, isDefault: true },
+  });
+  await expect(
+    db.aiToolAudit.create({
+      data: {
+        companyId: a.company.id,
+        unitId: otherMain.id,
+        actorId: a.actor.userId,
+        tool: 'catalog',
+        status: 'OK',
+        provider: 'QA_STORAGE_ONLY',
+      },
+    }),
+  ).rejects.toThrow();
+  expect(
+    await db.posReceipt.count({ where: { companyId: a.company.id } }),
+  ).toBe(0);
+});
+
+test('AI replay is unit bound but cost and message budgets remain company wide', async () => {
+  const { AssistantService } =
+      await import('../src/assistant/assistant.service.js'),
+    { createHash } = await import('node:crypto');
+  const f = await parentScopeFixture(),
+    ops = new OperationsService(db as never, rights),
+    bookings = new BookingsService(db as never, rights);
+  let calls = 0;
+  const provider = {
+    id: 'LOCAL_QA_CONTRACT',
+    available: () => true,
+    upperBoundCostCents: () => 3,
+    decide: async () => {
+      calls++;
+      return {
+        tool: 'catalog' as const,
+        arguments: {},
+        usage: { inputTokens: 1, outputTokens: 1, estimatedCostCents: 1 },
+      };
+    },
+  };
+  const assistant = new AssistantService(
+    db as never,
+    ops,
+    rights,
+    bookings,
+    provider,
+  );
+  await db.planFeature.create({
+    data: {
+      planId: a.plan.id,
+      code: 'ai_assistant',
+      name: 'IA contrato QA',
+      enabled: true,
+    },
+  });
+  const settings = {
+    enabled: true,
+    name: 'Contrato QA',
+    welcome: 'Assistente de teste QA',
+    tone: 'NEUTRAL',
+    businessInfo: 'Somente dados fictícios QA',
+    schedule: [],
+    humanHandoff: true,
+    maxMessagesPerDay: 1,
+    maxInputTokens: 2000,
+    maxOutputTokens: 300,
+    maxEstimatedCostCents: 100,
+    historyEnabled: false,
+    retentionDays: 7,
+  };
+  await assistant.settings(a.actor, settings);
+  const requestKey = randomUUID(),
+    message = 'Mensagem fictícia QA para verificar escopo';
+  const requestHash = createHash('sha256')
+    .update(JSON.stringify({ actorId: a.actor.userId, message }))
+    .digest('hex');
+  await db.aiToolAudit.create({
+    data: {
+      companyId: a.company.id,
+      unitId: f.draft.id,
+      actorId: a.actor.userId,
+      tool: 'catalog',
+      status: 'OK',
+      provider: provider.id,
+      requestKey,
+      requestHash,
+      decision: { tool: 'catalog', arguments: {} },
+      reservedCents: 3,
+    },
+  });
+  await expect(
+    assistant.interpret(a.actor, { idempotencyKey: requestKey, message }),
+  ).rejects.toThrow('Chave');
+  await expect(
+    assistant.interpret(a.actor, { idempotencyKey: randomUUID(), message }),
+  ).rejects.toThrow('AI_MESSAGE_LIMIT');
+  expect(calls).toBe(0);
+  const user = await db.user.create({
+      data: {
+        name: 'Gestor unidade QA',
+        email: randomUUID() + '@qa.invalid',
+        passwordHash: 'not-a-login',
+      },
+    }),
+    member = await db.membership.create({
+      data: {
+        companyId: a.company.id,
+        userId: user.id,
+        role: 'ADMIN',
+        unitAccessMode: 'SELECTED',
+      },
+    });
+  await db.membershipUnitAccess.create({
+    data: {
+      companyId: a.company.id,
+      membershipId: member.id,
+      unitId: f.main.id,
+    },
+  });
+  await expect(
+    assistant.settings(
+      {
+        companyId: a.company.id,
+        userId: user.id,
+        membershipId: member.id,
+        role: 'ADMIN',
+      },
+      settings,
+    ),
+  ).rejects.toThrow('global');
+  expect(
+    (
+      await db.aiAssistantSettings.findUniqueOrThrow({
+        where: { companyId: a.company.id },
+      })
+    ).maxMessagesPerDay,
+  ).toBe(1);
+});

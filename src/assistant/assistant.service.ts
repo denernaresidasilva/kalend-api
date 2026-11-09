@@ -1,4 +1,9 @@
 import {
+  unitScope,
+  unitHashInput,
+  assertNewUnitOperation,
+} from '../units/unit-domain.js';
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -38,6 +43,7 @@ export class AssistantService {
   ) {}
   async settings(actor: Operator, input?: unknown) {
     if (input === undefined) {
+      await this.ops.assertRead(actor, ['OWNER', 'ADMIN']);
       const sub = await this.entitlements.current(actor.companyId);
       return {
         settings: await this.db.aiAssistantSettings.findUnique({
@@ -103,6 +109,14 @@ export class AssistantService {
       };
     });
     return this.ops.change(actor, ['OWNER', 'ADMIN'], async (tx) => {
+      const member = await tx.membership.findUniqueOrThrow({
+        where: { id: actor.membershipId },
+        select: { unitAccessMode: true },
+      });
+      if (actor.role !== 'OWNER' && member.unitAccessMode !== 'ALL')
+        throw new ForbiddenException(
+          'A configuração global exige acesso a toda a empresa.',
+        );
       await this.entitlements.assertFeature(
         actor.companyId,
         'ai_assistant',
@@ -146,9 +160,10 @@ export class AssistantService {
     });
   }
   async dashboard(actor: Operator) {
+    await this.ops.assertRead(actor, ['OWNER', 'ADMIN']);
     const rows = await this.db.aiToolAudit.groupBy({
       by: ['provider', 'status', 'tool'],
-      where: { companyId: actor.companyId },
+      where: { companyId: actor.companyId, ...unitScope(actor) },
       _count: true,
       _sum: {
         inputTokens: true,
@@ -187,10 +202,22 @@ export class AssistantService {
         where: { id: actor.companyId },
         select: { slug: true, name: true, timezone: true },
       });
+      const unit = await tx.businessUnit.findFirstOrThrow({
+        where: {
+          companyId: actor.companyId,
+          ...(actor.unitId ? { id: actor.unitId } : { isDefault: true }),
+          archivedAt: null,
+          activatedAt: { not: null },
+        },
+        select: { slug: true, name: true },
+      });
       let result: unknown;
       if (tool === 'catalog') {
         object(args, []);
-        result = await this.bookings.catalog(company.slug);
+        result = await this.bookings.catalog(
+          company.slug,
+          actor.unitId ? unit.slug : undefined,
+        );
       } else if (tool === 'availability') {
         const b = object(args, ['serviceId', 'professionalId', 'date']);
         result = await this.bookings.availability(
@@ -198,6 +225,7 @@ export class AssistantService {
           uuid(b.serviceId),
           b.date,
           b.professionalId ? uuid(b.professionalId) : undefined,
+          actor.unitId ?? null,
         );
       } else if (tool === 'business_info') {
         object(args, []);
@@ -206,6 +234,7 @@ export class AssistantService {
         });
         result = {
           name: company.name,
+          unit: { name: unit.name, slug: unit.slug },
           timezone: company.timezone,
           information: settings?.businessInfo ?? '',
           schedule: settings?.schedule ?? [],
@@ -226,6 +255,7 @@ export class AssistantService {
           serviceId,
           b.date,
           professionalId,
+          actor.unitId ?? null,
         );
         if (
           !available.professionals.some(
@@ -233,7 +263,10 @@ export class AssistantService {
           )
         )
           throw new ConflictException('Horário não disponível.');
-        const catalog = await this.bookings.catalog(company.slug),
+        const catalog = await this.bookings.catalog(
+            company.slug,
+            actor.unitId ? unit.slug : undefined,
+          ),
           service = catalog.services.find((s) => s.id === serviceId);
         if (!service) throw new NotFoundException();
         result = {
@@ -248,7 +281,12 @@ export class AssistantService {
             '/agendar/' +
             encodeURIComponent(company.slug) +
             '?' +
-            new URLSearchParams({ serviceId, professionalId, startsAt }),
+            new URLSearchParams({
+              serviceId,
+              professionalId,
+              startsAt,
+              ...(actor.unitId ? { unit: unit.slug } : {}),
+            }),
           financialConfirmation: false,
         };
       } else if (tool === 'own_requests') {
@@ -263,7 +301,11 @@ export class AssistantService {
         if (!customer) throw new ForbiddenException();
         result = {
           requests: await tx.bookingRequest.findMany({
-            where: { companyId: actor.companyId, customerId: customer.id },
+            where: {
+              companyId: actor.companyId,
+              ...unitScope(actor),
+              customerId: customer.id,
+            },
             select: {
               id: true,
               status: true,
@@ -284,13 +326,17 @@ export class AssistantService {
         result = {
           status: 'HUMAN_REQUIRED',
           message: 'Entre em contato com a equipe do estabelecimento.',
-          bookingUrl: '/agendar/' + encodeURIComponent(company.slug),
+          bookingUrl:
+            '/agendar/' +
+            encodeURIComponent(company.slug) +
+            (actor.unitId ? '?unit=' + encodeURIComponent(unit.slug) : ''),
         };
       }
       if (probe)
         await tx.aiToolAudit.create({
           data: {
             companyId: actor.companyId,
+            ...unitScope(actor),
             actorId: actor.userId,
             tool,
             status: 'OK',
@@ -307,7 +353,11 @@ export class AssistantService {
     if (!this.provider.available())
       throw new ServiceUnavailableException('AI_PROVIDER_NOT_CONFIGURED');
     const requestHash = createHash('sha256')
-      .update(JSON.stringify({ actorId: actor.userId, message }))
+      .update(
+        JSON.stringify(
+          unitHashInput(actor, { actorId: actor.userId, message }),
+        ),
+      )
       .digest('hex');
     const reserved = await this.ops.change(
       actor,
@@ -318,6 +368,8 @@ export class AssistantService {
           'ai_assistant',
           tx,
         );
+        if (actor.unitId)
+          await assertNewUnitOperation(tx, actor, this.entitlements);
         const settings = await tx.aiAssistantSettings.findUnique({
           where: { companyId: actor.companyId },
         });
@@ -352,7 +404,10 @@ export class AssistantService {
           },
         });
         if (old) {
-          if (old.requestHash !== requestHash)
+          if (
+            old.unitId !== (actor.unitId ?? null) ||
+            old.requestHash !== requestHash
+          )
             throw new ConflictException('Chave já utilizada.');
           return { row: old, settings, existing: true };
         }
@@ -407,6 +462,7 @@ export class AssistantService {
         const row = await tx.aiToolAudit.create({
           data: {
             companyId: actor.companyId,
+            ...unitScope(actor),
             actorId: actor.userId,
             tool: 'CLASSIFY',
             status: 'RESERVED',

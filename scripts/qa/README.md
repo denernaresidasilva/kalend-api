@@ -89,3 +89,7 @@ O recorte team-invitations inclui desativação/reativação: proprietário revo
 ### Fundação de unidades (parcial)
 
 `KALEND_QA_SCENARIO=unit-foundation npm run qa:smoke` prova cadastro/rename/archive de unidades inativas, limite real, oito larguras e tenant/perfis. O plano fictício tem multi_units/maxUnits3. O JSON declara operationalMultiUnitModuleComplete=false; não comprova agenda/caixa/estoque por filial. A ativação adicional continua bloqueada pelo banco até integração completa. `full` inclui este recorte sem substituir a futura homologação operacional multiunidades.
+
+### Contrato local de IA por unidade
+
+`KALEND_QA_SCENARIO=assistant` mantém banco efêmero, builds, TLS e base7; executa o formulário real da configuração de IA, a verificação do catálogo canônico, as negações de ativação sem provedor/perfil/empresa e oito larguras. `full` também inclui o helper. O artefato `assistant-smoke.json` declara `externalAiHomologated:false`: nenhuma conversa remota/WhatsApp, custo externo ou entrega real é homologada por esse recorte. Limites de mensagens/custo permanecem por empresa, apesar da separação dos indicadores por unidade.

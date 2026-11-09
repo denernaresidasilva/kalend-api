@@ -65,7 +65,7 @@ const children = [],
   results = [];
 let proxy, apiProxy, db, browser;
 const technicalScenario=process.env.KALEND_QA_SCENARIO??'full';
-if(!['full','plan-modules','intake','pwa-update','team-invitations','unit-foundation'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
+if(!['full','plan-modules','intake','pwa-update','team-invitations','unit-foundation','assistant'].includes(technicalScenario))throw Error('UNKNOWN_QA_SCENARIO');
 const inheritedPath = process.env.PATH;
 const freePort = async () => {
   const s = httpServer();
@@ -804,6 +804,7 @@ try {
     if(['full','pwa-update'].includes(technicalScenario)){const {runPwaUpdateSmoke}=await import('./pwa-update.mjs');await runPwaUpdateSmoke(root);}
     if(['full','team-invitations'].includes(technicalScenario)){const {runTeamInvitationsSmoke}=await import('./team-invitations.mjs');await runTeamInvitationsSmoke(root);}
     if(['full','unit-foundation'].includes(technicalScenario)){const {runUnitFoundationSmoke}=await import('./unit-foundation.mjs');await runUnitFoundationSmoke(root);}
+    if(['full','assistant'].includes(technicalScenario)){const {runAssistantSmoke}=await import('./assistant.mjs');await runAssistantSmoke(root);}
     const recoveryContext = await browser.newContext({
         ignoreHTTPSErrors: true,
         viewport: { width: 390, height: 844 },
@@ -875,7 +876,7 @@ try {
         {
           environment: 'EXCLUSIVE_LOCAL_QA',
           technicalScenario,
-          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules','pwa-update','team-invitations','unit-foundation']:[technicalScenario],
+          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules','pwa-update','team-invitations','unit-foundation','assistant']:[technicalScenario],
           results,
           officialHomologation: false,
         },

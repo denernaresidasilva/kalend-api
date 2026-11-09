@@ -1,3 +1,5 @@
+import { UnitsModule } from '../units/units.module.js';
+import { UnitGuard } from '../units/unit.guard.js';
 import {
   Body,
   Controller,
@@ -19,7 +21,7 @@ import type { AuthRequest } from '../auth/auth.types.js';
 import { AssistantService } from './assistant.service.js';
 import { AI_PROVIDER, UnconfiguredAiProvider } from './provider.js';
 @Controller('assistant')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class AssistantController {
   constructor(
     @Inject(AssistantService) private readonly service: AssistantService,
@@ -50,7 +52,13 @@ export class AssistantController {
   }
 }
 @Module({
-  imports: [AuthModule, BillingModule, OperationsModule, BookingsModule],
+  imports: [
+    AuthModule,
+    BillingModule,
+    OperationsModule,
+    BookingsModule,
+    UnitsModule,
+  ],
   controllers: [AssistantController],
   providers: [
     AssistantService,
