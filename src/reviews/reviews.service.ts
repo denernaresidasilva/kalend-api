@@ -1,3 +1,4 @@
+import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import {
   BadRequestException,
@@ -33,20 +34,19 @@ export class ReviewsService {
     roles = ['OWNER', 'ADMIN', 'CLIENT'],
   ) {
     if (!roles.includes(actor.role)) throw new ForbiddenException();
-    if (
-      !(await tx.membership.findFirst({
-        where: {
-          id: actor.membershipId,
-          userId: actor.userId,
-          companyId: actor.companyId,
-          role: actor.role as never,
-          isActive: true,
-          user: { isActive: true },
-          company: { isActive: true, administrativeStatus: 'ACTIVE' },
-        },
-      }))
-    )
-      throw new ForbiddenException();
+    const member = await tx.membership.findFirst({
+      where: {
+        id: actor.membershipId,
+        userId: actor.userId,
+        companyId: actor.companyId,
+        role: actor.role as never,
+        isActive: true,
+        user: { isActive: true },
+        company: { isActive: true, administrativeStatus: 'ACTIVE' },
+      },
+    });
+    if (!member) throw new ForbiddenException();
+    if (actor.role !== 'CLIENT') await assertUnitAccess(tx, actor, member);
     await this.entitlements.assertFeature(actor.companyId, REVIEW_FEATURE, tx);
   }
   private async customer(tx: Prisma.TransactionClient, actor: Operator) {
@@ -222,7 +222,7 @@ export class ReviewsService {
         await this.reader(tx, actor, ['OWNER', 'ADMIN']);
         if (
           !(await tx.verifiedReview.findFirst({
-            where: { id, companyId: actor.companyId },
+            where: { id, companyId: actor.companyId, sale: unitScope(actor) },
           }))
         )
           throw new NotFoundException();
@@ -254,7 +254,7 @@ export class ReviewsService {
             actor.role === 'CLIENT' ? await this.customer(tx, actor) : null,
           where = {
             companyId: actor.companyId,
-            ...(customer ? { customerId: customer.id } : {}),
+            ...(customer ? { customerId: customer.id } : unitScope(actor)),
           };
         const previous = cursor
           ? await tx.posSale.findFirst({
@@ -311,7 +311,9 @@ export class ReviewsService {
         const statistics = await tx.verifiedReview.aggregate({
             where: {
               companyId: actor.companyId,
-              ...(customer ? { customerId: customer.id } : {}),
+              ...(customer
+                ? { customerId: customer.id }
+                : { sale: unitScope(actor) }),
             },
             _count: true,
             _avg: { rating: true },

@@ -21,8 +21,12 @@ export class UnitGuard implements CanActivate {
     if (!req.auth || !req.tenant) throw new ForbiddenException();
     // EventSource cannot send a custom header. Only this SSE route accepts
     // the expected context in its query; authorization still comes from the session.
-    const expected=req.headers['x-kalend-unit']??(req.method==='GET'&&req.path==='/booking/events'?req.query.unit:undefined);
-    const scope = await this.units.operation(req.auth,expected);
+    const expected =
+      req.headers['x-kalend-unit'] ??
+      (req.method === 'GET' && req.path === '/booking/events'
+        ? req.query.unit
+        : undefined);
+    const scope = await this.units.operation(req.auth, expected);
     if (
       scope.companyId !== req.tenant.companyId ||
       scope.membershipId !== req.tenant.membershipId ||
@@ -35,5 +39,19 @@ export class UnitGuard implements CanActivate {
     assertCapabilities(scope, requiredCapabilities(req.method, req.path));
     req.tenant.unitId = scope.unitId;
     return true;
+  }
+}
+
+// Must follow TenantGuard. Client methods authorize ownership of their records
+// across units; staff methods additionally require the selected operational unit.
+@Injectable()
+export class StaffUnitGuard extends UnitGuard {
+  constructor(@Inject(UnitSessionService) units: UnitSessionService) {
+    super(units);
+  }
+  override canActivate(context: ExecutionContext) {
+    const req = context.switchToHttp().getRequest<AuthRequest>();
+    if (req.auth && req.tenant?.role === 'CLIENT') return Promise.resolve(true);
+    return super.canActivate(context);
   }
 }

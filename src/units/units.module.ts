@@ -1,4 +1,4 @@
-import { UnitGuard } from './unit.guard.js';
+import { UnitGuard, StaffUnitGuard } from './unit.guard.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { UnitSessionService } from './unit-session.service.js';
 import {
@@ -79,7 +79,7 @@ export class UnitSessionController {
 @Module({
   imports: [BillingModule],
   controllers: [UnitsController, UnitSessionController],
-  providers: [UnitsService, UnitSessionService, UnitGuard],
-  exports: [UnitSessionService, UnitGuard],
+  providers: [UnitsService, UnitSessionService, UnitGuard, StaffUnitGuard],
+  exports: [UnitSessionService, UnitGuard, StaffUnitGuard],
 })
 export class UnitsModule {}

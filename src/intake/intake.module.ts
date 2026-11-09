@@ -1,3 +1,5 @@
+import { UnitsModule } from '../units/units.module.js';
+import { StaffUnitGuard } from '../units/unit.guard.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { object } from '../common/validation.js';
 import { IntakePrivacyService } from './intake-privacy.service.js';
@@ -24,7 +26,7 @@ import { operator } from '../operations/operations.controllers.js';
 import type { AuthRequest } from '../auth/auth.types.js';
 import { IntakeService } from './intake.service.js';
 @Controller('intake')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, StaffUnitGuard)
 @TenantRoles('OWNER', 'ADMIN', 'PROFESSIONAL', 'CLIENT')
 export class IntakeController {
   constructor(@Inject(IntakeService) private readonly service: IntakeService) {}
@@ -128,7 +130,7 @@ export class IntakePrivacyController {
   }
 }
 @Module({
-  imports: [BillingModule, OperationsModule],
+  imports: [BillingModule, OperationsModule, UnitsModule],
   controllers: [IntakeController, IntakePrivacyController],
   providers: [IntakeService, IntakePrivacyService, SecretVault],
 })

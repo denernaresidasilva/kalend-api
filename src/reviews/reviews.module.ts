@@ -1,3 +1,5 @@
+import { UnitsModule } from '../units/units.module.js';
+import { StaffUnitGuard } from '../units/unit.guard.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { object } from '../common/validation.js';
 import {
@@ -23,7 +25,7 @@ import type { AuthRequest } from '../auth/auth.types.js';
 import { AuthRateLimit } from '../auth/auth-rate-limit.service.js';
 import { ReviewsService } from './reviews.service.js';
 @Controller('reviews')
-@UseGuards(TenantGuard, ProductAccessGuard)
+@UseGuards(TenantGuard, ProductAccessGuard, StaffUnitGuard)
 @TenantRoles('OWNER', 'ADMIN', 'CLIENT')
 export class ReviewsController {
   constructor(
@@ -93,7 +95,7 @@ export class PublicReviewsController {
   }
 }
 @Module({
-  imports: [BillingModule, OperationsModule],
+  imports: [BillingModule, OperationsModule, UnitsModule],
   controllers: [
     ReviewsController,
     PublicReviewsController,

@@ -1932,3 +1932,299 @@ test('public main aliases preserve request idempotency and never expose or accep
     }),
   ).rejects.toThrow('indisponível');
 });
+
+test('staff intake assignments are unit scoped while client ownership spans units and revoked grants deny access', async () => {
+  const { IntakeService } = await import('../src/intake/intake.service.js'),
+    { SecretVault } = await import('../src/billing/secret-vault.js');
+  const f = await parentScopeFixture(),
+    ops = new OperationsService(db as never, rights),
+    intake = new IntakeService(db as never, ops, rights, new SecretVault());
+  await db.planFeature.create({
+    data: {
+      planId: a.plan.id,
+      code: 'advanced_intake',
+      name: 'Anamnese QA',
+      enabled: true,
+    },
+  });
+  const user = await db.user.create({
+      data: {
+        name: 'Cliente anamnese fictício QA',
+        email: randomUUID() + '@qa.invalid',
+        passwordHash: 'not-a-login',
+      },
+    }),
+    membership = await db.membership.create({
+      data: { companyId: a.company.id, userId: user.id, role: 'CLIENT' },
+    }),
+    customer = await db.customerProfile.create({
+      data: { companyId: a.company.id, userId: user.id, name: user.name },
+    }),
+    client = {
+      companyId: a.company.id,
+      userId: user.id,
+      membershipId: membership.id,
+      role: 'CLIENT',
+    };
+  const staffUser = await db.user.create({
+      data: {
+        name: 'Profissional clínico fictício QA',
+        email: randomUUID() + '@qa.invalid',
+        passwordHash: 'not-a-login',
+      },
+    }),
+    staffMember = await db.membership.create({
+      data: {
+        companyId: a.company.id,
+        userId: staffUser.id,
+        role: 'PROFESSIONAL',
+        unitAccessMode: 'SELECTED',
+      },
+    }),
+    professional = await db.professionalProfile.create({
+      data: {
+        companyId: a.company.id,
+        membershipId: staffMember.id,
+        displayName: staffUser.name,
+      },
+    }),
+    staff = {
+      companyId: a.company.id,
+      userId: staffUser.id,
+      membershipId: staffMember.id,
+      role: 'PROFESSIONAL',
+    };
+  await db.membershipUnitAccess.create({
+    data: {
+      companyId: a.company.id,
+      membershipId: staffMember.id,
+      unitId: f.main.id,
+    },
+  });
+  const service = await db.service.create({
+      data: {
+        companyId: a.company.id,
+        name: 'Consulta clínica QA',
+        durationMinutes: 30,
+        priceCents: 100,
+      },
+    }),
+    form = await intake.create(a.actor, {
+      id: randomUUID(),
+      definition: {
+        title: 'Ficha fictícia QA',
+        retentionDays: 30,
+        consentText: 'Consentimento de teste fictício QA, sem conteúdo real.',
+        fields: [
+          {
+            id: 'note',
+            label: 'Observação fictícia',
+            type: 'TEXT',
+            required: true,
+          },
+        ],
+      },
+    });
+  await intake.state(a.actor, form.id, { active: true });
+  const revision = await db.intakeRevision.findFirstOrThrow({
+      where: { formId: form.id },
+    }),
+    assignments = [];
+  for (const unitId of [null, f.draft.id]) {
+    const request = await db.bookingRequest.create({
+      data: {
+        companyId: a.company.id,
+        unitId,
+        customerId: customer.id,
+        idempotencyKey: randomUUID(),
+        requestHash: 'QA-storage',
+        termsVersion: 'QA-schema',
+        privacyVersion: 'QA-schema',
+        status: 'CONFIRMED',
+        holdExpiresAt: new Date(),
+        items: {
+          create: {
+            serviceId: service.id,
+            professionalId: professional.id,
+            serviceName: service.name,
+            durationMinutes: 30,
+            priceCents: 100,
+            startsAt: new Date(Date.now() + 86400000),
+            endsAt: new Date(Date.now() + 88200000),
+          },
+        },
+      },
+    });
+    if (unitId === null)
+      assignments.push(
+        await intake.assign(a.actor, {
+          id: randomUUID(),
+          requestId: request.id,
+          formId: form.id,
+        }),
+      );
+    else {
+      await expect(
+        intake.assign(a.actor, {
+          id: randomUUID(),
+          requestId: request.id,
+          formId: form.id,
+        }),
+      ).rejects.toThrow();
+      assignments.push(
+        await db.intakeAssignment.create({
+          data: {
+            companyId: a.company.id,
+            requestId: request.id,
+            customerId: customer.id,
+            revisionId: revision.id,
+            actorId: a.actor.userId,
+          },
+        }),
+      );
+    }
+  }
+  expect(
+    (await intake.assignments(a.actor)).assignments.map((r) => r.id),
+  ).toEqual([assignments[0].id]);
+  expect(
+    (await intake.assignments(staff)).assignments.map((r) => r.id),
+  ).toEqual([assignments[0].id]);
+  await expect(intake.detail(staff, assignments[1].id)).rejects.toThrow();
+  expect((await intake.assignments(client)).assignments).toHaveLength(2);
+  expect((await intake.detail(client, assignments[1].id)).id).toBe(
+    assignments[1].id,
+  );
+  await db.membershipUnitAccess.deleteMany({
+    where: { membershipId: staffMember.id },
+  });
+  await expect(intake.assignments(staff)).rejects.toMatchObject({
+    status: 403,
+    response: expect.objectContaining({ code: 'UNIT_ACCESS_REQUIRED' }),
+  });
+  expect((await intake.assignments(client)).assignments).toHaveLength(2);
+});
+
+test('unit review statistics and moderation exclude stored foreign-unit history while personal rights remain available', async () => {
+  const { ReviewsService } = await import('../src/reviews/reviews.service.js');
+  const f = await parentScopeFixture(),
+    ops = new OperationsService(db as never, rights),
+    reviews = new ReviewsService(db as never, rights, ops);
+  await db.planFeature.create({
+    data: {
+      planId: a.plan.id,
+      code: 'verified_reviews',
+      name: 'Avaliações QA',
+      enabled: true,
+    },
+  });
+  const user = await db.user.create({
+      data: {
+        name: 'Cliente reputação fictício QA',
+        email: randomUUID() + '@qa.invalid',
+        passwordHash: 'not-a-login',
+      },
+    }),
+    member = await db.membership.create({
+      data: { companyId: a.company.id, userId: user.id, role: 'CLIENT' },
+    }),
+    customer = await db.customerProfile.create({
+      data: { companyId: a.company.id, userId: user.id, name: user.name },
+    }),
+    client = {
+      companyId: a.company.id,
+      userId: user.id,
+      membershipId: member.id,
+      role: 'CLIENT',
+    };
+  const service = await db.service.create({
+      data: {
+        companyId: a.company.id,
+        name: 'Atendimento para avaliação QA',
+        durationMinutes: 30,
+        priceCents: 100,
+      },
+    }),
+    pro = await db.professionalProfile.create({
+      data: {
+        companyId: a.company.id,
+        membershipId: a.actor.membershipId,
+        displayName: 'Profissional QA',
+      },
+    });
+  await db.serviceProfessional.create({
+    data: {
+      companyId: a.company.id,
+      serviceId: service.id,
+      professionalId: pro.id,
+    },
+  });
+  const sale = await ops.openSale(a.actor, {
+    customerId: customer.id,
+    idempotencyKey: randomUUID(),
+  });
+  await ops.addLine(a.actor, sale.id, {
+    serviceId: service.id,
+    professionalId: pro.id,
+  });
+  const line = await db.posSaleLine.findFirstOrThrow({
+    where: { saleId: sale.id },
+  });
+  await ops.lineAction(a.actor, line.id, 'start');
+  await ops.lineAction(a.actor, line.id, 'complete');
+  await ops.receive(a.actor, sale.id, {
+    method: 'CASH',
+    amountCents: 100,
+    idempotencyKey: randomUUID(),
+    confirmed: true,
+  });
+  await ops.finalize(a.actor, sale.id);
+  await reviews.submit(client, {
+    saleId: sale.id,
+    idempotencyKey: randomUUID(),
+    rating: 5,
+    comment: 'Comentário fictício QA',
+    publicConsent: false,
+  });
+  // Storage fixture only: this additional unit stays DRAFT; it is not a completed or externally paid service.
+  const foreignSale = await db.posSale.create({
+    data: {
+      companyId: a.company.id,
+      unitId: f.draft.id,
+      customerId: customer.id,
+      idempotencyKey: randomUUID(),
+      requestHash: 'QA-storage',
+      openedById: a.actor.userId,
+    },
+  });
+  const foreign = await db.verifiedReview.create({
+    data: {
+      companyId: a.company.id,
+      saleId: foreignSale.id,
+      customerId: customer.id,
+      actorId: user.id,
+      idempotencyKey: randomUUID(),
+      requestHash: 'QA-storage',
+      rating: 1,
+      comment: 'Histórico fictício de escopo QA',
+      visibility: { create: { publicConsent: false } },
+    },
+  });
+  const report = await reviews.list(a.actor);
+  expect(report.statistics).toEqual({ count: 1, average: 5 });
+  await expect(
+    reviews.moderate(a.actor, foreign.id, {
+      textHidden: true,
+      reason: 'Tentativa de outra unidade QA',
+    }),
+  ).rejects.toThrow();
+  expect((await reviews.personal(user.id)).entries).toHaveLength(2);
+  await reviews.withdraw(user.id, foreign.id);
+  expect(
+    (
+      await db.reviewVisibility.findUniqueOrThrow({
+        where: { reviewId: foreign.id },
+      })
+    ).publicConsent,
+  ).toBe(false);
+});

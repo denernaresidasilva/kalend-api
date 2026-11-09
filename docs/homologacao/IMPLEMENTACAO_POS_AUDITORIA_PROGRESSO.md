@@ -6,7 +6,7 @@ PROD/main preservados. Sem cobranças reais ou mensagens a clientes reais.
 
 ## Estado atual
 
-Etapa 1: dependências, correções transversais e regressões do núcleo.
+Atualização 09/11/2026: implementação de multiunidades em etapas locais; SSE encerrado e escopo clínico/avaliações em fechamento. Equipe, widget, BI, campanhas, anamnese, avaliações, recursos e PWA anteriores preservados. Unidades adicionais permanecem DRAFT, com ativação bloqueada até concluir todos os domínios e testes entre duas unidades. As evidências iniciais abaixo são complementadas pelos registros cronológicos, especialmente24 em diante.
 Documentos de auditoria preservados como baseline; não reauditar do zero.
 Alterações preexistentes preservadas: Web homologacao/scripts/inventory-dev.mjs e inspect-inventory-dom.private.mjs; históricos/caches API não rastreados. Não incluir arquivos privados/caches em commits.
 
@@ -32,12 +32,12 @@ Alterações preexistentes preservadas: Web homologacao/scripts/inventory-dev.mj
 | K-16 | DEPENDÊNCIA EXTERNA | Contratos/adapters existentes preservados; pagamento/callback sandbox legítimo sem prova nova. Nenhuma cobrança real. |
 | K-17 | DEPENDÊNCIA EXTERNA | SMTP em sink QA em teste; WhatsApp/device Push e entregas externas não homologados. |
 | K-18 | PENDENTE | Adapter IA/ponte WhatsApp/handoff locais ainda pendentes; sinais/recorrência externa permanecem desativados. |
-| K-19 | EM CORREÇÃO | Widget implementado localmente com DB/API/UI/plano, incorporação/QR/link e 3 jornadas reais QA. BI, campanhas, unidades, anamnese, avaliações, recursos e adicionais ainda pendentes. |
+| K-19 | EM CORREÇÃO | Widget, BI, campanhas, anamnese, avaliações e recursos implementados/testados localmente nos registros7..14. Multiunidades em integração nos registros18..24; adicionais/franquias e demais capacidades da matriz ainda pendentes. |
 | K-20 | EM CORREÇÃO | Cursor assinado e exportador integral: 205 lançamentos/2 páginas sem perda/duplicação em PG; cross-tenant e adulteração recusados. Demais paginações/escala pendentes. |
 | K-21 | EM CORREÇÃO | Offline público sem cache privado implementado e testes em curso; matriz UX completa e hardware pendentes. |
 | K-22 | TESTADO | CSP nonce/headers aplicados localmente; builds API/Web e smoke de navegação HTTPS sem erros. Observação DEV depende da publicação. |
 | K-23 | EM CORREÇÃO | Teste de superfície exige guards/roles em toda operação e contador sem escrita; inventário completo de demais módulos pendente. |
-| K-24 | EM CORREÇÃO | Capabilities de confirmação cifradas e vinculadas a tenant/destinatário/evento; limpeza/backfill bounded testados em PG. SecurityEvent imutável para senha. Trilha administrativa geral ainda pendente. |
+| K-24 | EM CORREÇÃO | Capabilities de confirmação cifradas e vinculadas a tenant/destinatário/evento; limpeza/backfill bounded testados em PG. SecurityEvent imutável para senha. Trilha administrativa geral ampliada a equipe/empresas/usuários/planos/gateways/configurações, imutável e transacional; retenção e pendências transversais não encerradas. |
 | K-25 | DEPENDÊNCIA EXTERNA | PROD fora desta implementação; backup/restauração DEV e atestação de artefato ainda não executados para esta release. |
 | K-26 | EM CORREÇÃO | Extração de controllers testada preservando transações; acoplamento dos serviços e Web continua como dívida residual, sem refatoração financeira ampla. |
 | K-27 | CORRIGIDO LOCALMENTE | Índice histórico reconciliado: confirmação homologada em recorte, sinal externo e estoque publicado não homologado; baseline de auditoria preservado. |
@@ -45,21 +45,21 @@ Alterações preexistentes preservadas: Web homologacao/scripts/inventory-dev.mj
 
 ## Funcionalidades e infraestrutura QA
 
-IMPLEMENTADO LOCALMENTE: infraestrutura QA integrada HTTPS, cluster efêmero exclusivo, fixtures fictícias reais, autenticação browser, captura SMTP, traces e relógio Date virtual com limite SQL documentado. PWA offline público mínimo implementado. PENDENTE: BI, campanhas, multiunidades, widget, anamnese/documentos, avaliações, recursos compartilhados, evolução PWA completa e monetização/adicionais.
+IMPLEMENTADO LOCALMENTE: infraestrutura QA integrada HTTPS/cluster exclusivo/fixtures fictícias/login Web/SMTP/traces/relógio virtual, PWA offline público e atualização coordenada, widget, BI/contribuição/despesas, atribuição de campanhas, anamnese versionada/cifrada, avaliações, recursos/ocupação e gestão segura da equipe. PENDENTE: conclusão operacional de multiunidades, adicionais/franquias e capacidades restantes identificadas na matriz. Uploads/documentos externos/assinatura qualificada, hardware PWA e integrações externas não são implicitamente homologados por esses recortes.
 Integrações externas serão classificadas individualmente; não ativar cobrança merchant/recorrência/IA sem provedor homologado.
 
 ## Publicação
 
 Não iniciada. Requer implementação integrada, testes atuais, revisão Git/segredos, backup DEV com restauração isolada, alvo migrator exclusivo e Actions por develop. Não executar publicação para preservar trabalho parcial.
 
-## Próxima tarefa exata
+## Próxima tarefa exata — atualização09/11/2026
 
-1. Planos encerrados2/2 no ensaio dirigido. Agora confirmar smoke full de anamnese `/tmp/kalend-intake-qa-smoke1.log` e continuar o registro14 ao final. Commits locais autorizados e já existentes; sem push/deploy parcial. Não repetir módulos concluídos.
-2. BI, multiunidades, anamnese/documentos, avaliações, recursos compartilhados, monetização/adicionais e evolução PWA restantes. Preservar núcleo financeiro e agenda. Não declarar dependência externa para trabalho interno ainda não implementado.
-3. Completar K-24 nos demais cadastros administrativos (planos/configurações) e política de retenção; usuários/empresas/equipe/widget já auditados com testes. Completar K-28 com gestão/convites de equipe/CRM e demais capacidades, sem ampliar RBAC. K-23: inventário/testes negativos restantes.
-4. Depois do conjunto integrado: testes finais, revisão Git/segredos/migrations, backup DEV novo/restauração isolada, atestação scheduler/scripts de release/falhas, commits e push develop via Actions API→Web. Não publicar o estado atual incompleto. Relatório final pós-publicação ainda não pode ser emitido.
+1. Fechar o registro24: anamnese/avaliações por unidade. PostgreSQL39/39 após corrigir fixtures; executar smoke dirigido de anamnese/privacidade com StaffUnitGuard, lint/tsc e preservar commit local. Não refazer módulos concluídos.
+2. Continuar o escopo de multiunidades em IA, comunicação/workers, benefícios/pré-pagos e UI operacional (chaves e contexto capturado), transferências/consolidação e gestão de acesso. Manter proteção SQL contra ativação DRAFT até integração e prova real entre2unidades ativas+tenantB. Detalhes em MULTIUNIDADES_IMPLEMENTACAO_LOCAL.md.
+3. Concluir capacidades implementáveis restantes da matriz e28achados: CRM/equipe restante, adicionais/franquias/monetização, fidelidade/cupons públicos, exceções de agenda e demais lacunas documentadas. Preservar pacotes/clubes manuais e integrações externas indisponíveis desativadas; não criar liquidação/entrega fictícia.
+4. Após o conjunto integrado: suíte técnica final, revisão de segredos/migrations/compatibilidade, backup DEV novo/restauração isolada/atestação de migrator e scripts de release/falhas, commits restantes, push develop via Actions API→Web, saúde/smoke DEV e relatório final. Sem publicação parcial, sem alterar PROD/main.
 
-Todos os processos/clusters QA usados nesta retomada foram encerrados. Últimas evidências privadas DKOFZP (smoke/widget/equipe), logs `/tmp/kalend-widget-*`. Usar `qa:smoke` para uma nova reprodução isolada; não usar DEV como banco de teste. QA oficial será posterior à publicação integrada.
+Commits locais mais recentes: API750bd14, Web73636cf, antes do escopo clínico ainda não commitado. Logs/artifacts em /tmp são privados; consultar registros finais para processos em execução e resultado real. Contagens antigas não certificam a revisão atual. Nenhum push/deploy nesta implementação integrada.
 
 ## Registro intermediário 1 — núcleo local
 
@@ -443,3 +443,26 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - Fechamento atual catálogo/público: PostgreSQL225/225 em15arquivos (`/tmp/kalend-unit-catalog-native-full1.log`), clusterhAp7y7 parado e bloqueio concorrente real observado. Smoke públicoqa2 base7PASS+5cenários unidadePASS/failures vazio, `/tmp/kalend-qa-integrated-8HcE5o/unit-foundation-smoke.json`, clusterspdSYN parado. Inclui formulário público real com unitSlugprincipal, carrinho/dados fictícios/termos explícitos, pedido na lista principal e URL de DRAFT recusado. Não equivale a duas filiais ativas, DEV ou QA oficial. SSE novo ainda não estava neste smoke e será verificado separadamente.
 
 - Snapshot catálogo/público preservado API `05c12e0`, Web `6b30174`, sem push. SSE: API completa1017/1017 em80arquivos (`/tmp/kalend-unit-events-api-full1.log`), tsc/lint sem erros; AuthService.membership agora seleciona unitAccessMode internamente para reler política, sem ampliar DTO público de memberships. Hook Web dirigido passou e tsc sem erros. Smoke SSE `/tmp/kalend-unit-events-qa1.log` em andamento; não declarado aprovado.
+
+- SSE preservado API `750bd14`, Web `73636cf`, sem push. Smoke SSE `/tmp/kalend-qa-integrated-07owqr/unit-foundation-smoke.json`: base7PASS+unidade5PASS/failures vazio, clusterbhgDkX parado. Inclui build/DI/autenticação/perfis reais após nova revalidação do stream; não é positivo de filial ativa.
+
+## Registro intermediário24 — escopo clínico e avaliações em desenvolvimento
+
+- StaffUnitGuard exige unidade operacional para equipe e deixa métodos CLIENT sujeitos à propriedade do registro; sempre executado após TenantGuard. Controladores pessoais intake-privacy/review-privacy permanecem AuthGuard e propriedade, sem gate de unidade/plano.
+- Anamnese: membro ativo/capacidade/unidade relidos; atribuição exige pedido da unidade; listagem/detalhe/conteúdo filtram pedido por unidade e profissional designado. Cliente conserva acesso próprio entre unidades. Consentimento e criptografia existentes preservados.
+- Avaliações: listagem/estatísticas/moderação da equipe filtram venda por unidade. Cliente continua elegível somente pelo próprio atendimento e conserva retirada pessoal de consentimento, independentemente de unidade selecionada. Reputação pública da empresa continua dependente do consentimento já previsto.
+- Nativo em `/tmp/kalend-unit-clinical-native1.log` (unidades+anamnese+avaliações) em andamento. Novos casos verificam DRAFT somente como fixture de armazenamento para rejeição de equipe, não operação adicional; principal realiza atendimento/recebimento manual fictício pelos serviços reais. Nenhuma liquidação externa simulada como real. Não declarar aprovação antes de fechar.
+- Próxima ação: fechar regressões clínicas e teste real de DI/privacidade após StaffUnitGuard. Depois escopar IA, mensagens/benefícios/PDV adicional e todas as chaves/capturas de unidade na UI operacional. SQL segue bloqueando ativação adicional até completar esses caminhos e provar2unidades ativas+tenantB.
+
+
+### Retomada09/11 após limite de uso
+
+- Git recuperado: APIdevelop750bd14, Webdevelop73636cf;13/10commits à frente das referências locais origin/develop, sem fetch/publicação nesta retomada. Alterações clínicas não commitadas e arquivos privados/caches/inventory-dev herdados preservados. Nenhum reset/clean/push/deploy.
+- Última execução anterior tinha37PASS/2FAIL em39: formulário novo foi corretamente criado INATIVO, fixture não chamou state; criação aninhada ReviewVisibility tinha companyId redundante. Fixtures corrigidas para ativar pelo serviço e usar a FK derivada da relação. Backend não foi afrouxado.
+- Repetição38PASS/1FAIL revelou somente assert de texto com caixa errada: aplicação respondeu403 UNIT_ACCESS_REQUIRED/Acesso à unidade revogado. Assert agora exige código e status da negação, mais forte que texto. Repetição final39/39 em3arquivos (`/tmp/kalend-unit-clinical-native3.log`), clustertWbr6I parado. Guard dirigido5/5 (`/tmp/kalend-unit-clinical-guard-unit1.log`), inclui ausência de identidade e preservação do caminho pessoal CLIENT. Tsc anterior aprovado; novo fechamento de lint/tsc/smoke a seguir.
+
+### Fechamento clínico local09/11
+
+- Smoke dirigido intake: base7PASS e4cenários anamnesePASS/failures vazio, `/tmp/kalend-qa-integrated-gGrlxk/intake-smoke.json`, clusterNOcvKb parado. Formulários/consentimentos/documento pessoal/revogação em sessão profissional existente/perfis/tenant e8larguras reais, após StaffUnitGuard. Não é homologação oficial nem publicação.
+- PostgreSQL39/39, guard5/5 e tsc/lint aprovados. Banco DEV/PROD não acessado. Duas correções foram de fixture e uma de assert; não removida validação para aceitar formulário inativo, alterar FK ou ignorar revogação.
+- Próxima implementação é escopo de unidade nas ferramentas/auditoria de IA, mantendo cotas da empresa e provedor remoto desabilitado; depois comunicação, benefícios, UI operacional e demais itens do roteiro. Preservar snapshot clínico local antes de alterar schema novamente.

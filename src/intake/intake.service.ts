@@ -1,3 +1,4 @@
+import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { openIntakeContent } from './intake-content.js';
 import {
   BadRequestException,
@@ -62,26 +63,30 @@ export class IntakeService {
     });
     if (!m) throw new ForbiddenException();
     assertCapabilities(m, ['sensitive_data']);
+    if (actor.role !== 'CLIENT') await assertUnitAccess(tx, actor, m);
   }
   private scope(actor: Operator): Prisma.IntakeAssignmentWhereInput {
     return {
       companyId: actor.companyId,
       ...(actor.role === 'CLIENT'
         ? { customer: { userId: actor.userId } }
-        : actor.role === 'PROFESSIONAL'
-          ? {
-              request: {
-                items: {
-                  some: {
-                    professional: {
-                      membershipId: actor.membershipId,
-                      active: true,
+        : {
+            request: {
+              ...unitScope(actor),
+              ...(actor.role === 'PROFESSIONAL'
+                ? {
+                    items: {
+                      some: {
+                        professional: {
+                          membershipId: actor.membershipId,
+                          active: true,
+                        },
+                      },
                     },
-                  },
-                },
-              },
-            }
-          : {}),
+                  }
+                : {}),
+            },
+          }),
     };
   }
   private write<T>(
@@ -259,6 +264,7 @@ export class IntakeService {
         where: {
           id: requestId,
           companyId: actor.companyId,
+          ...unitScope(actor),
           status: 'CONFIRMED',
           customer: { userId: { not: null } },
           ...(actor.role === 'PROFESSIONAL'
