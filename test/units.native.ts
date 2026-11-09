@@ -2460,3 +2460,72 @@ test('AI replay is unit bound but cost and message budgets remain company wide',
     ).maxMessagesPerDay,
   ).toBe(1);
 });
+
+import {UnitAccessService} from '../src/units/unit-access.service.js';
+const unitAccess=new UnitAccessService(db as never);
+async function accessMember(role:'ADMIN'|'PROFESSIONAL'='ADMIN'){
+ const user=await db.user.create({data:{email:randomUUID()+'@qa.invalid',name:'Equipe unidades QA',passwordHash:'not-a-login'}});
+ const member=await db.membership.create({data:{companyId:a.company.id,userId:user.id,role}});
+ return {user,member,actor:{companyId:a.company.id,userId:user.id,membershipId:member.id,role}};
+}
+test('owner unit grants revoke only that company context without revoking other-company sessions or history',async()=>{
+ const target=await accessMember();
+ await db.membership.create({data:{companyId:b.company.id,userId:target.user.id,role:'ADMIN'}});
+ const authA=await identity(target.actor),authB=await identity({companyId:b.company.id,userId:target.user.id});
+ expect((await unitSession.operation(authA,undefined)).companyId).toBe(a.company.id);
+ const before=await financialSnapshot();
+ await unitAccess.save(a.actor,target.member.id,{expected:{mode:'ALL',unitIds:[]},policy:{mode:'SELECTED',unitIds:[]},reason:'ACCESS_REVIEW'});
+ await expect(unitSession.operation(authA,undefined)).rejects.toThrow();
+ expect((await unitSession.operation(authB,undefined)).companyId).toBe(b.company.id);
+ const main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.company.id,isDefault:true}});
+ await unitAccess.save(a.actor,target.member.id,{expected:{mode:'SELECTED',unitIds:[]},policy:{mode:'SELECTED',unitIds:[main.id]},reason:'CORRECTION'});
+ expect((await unitSession.operation(authA,undefined)).unitId).toBeNull();
+ expect((await unitSession.operation(authB,undefined)).companyId).toBe(b.company.id);
+ expect(await db.authSession.count({where:{userId:target.user.id,revokedAt:null}})).toBe(2);
+ expect(await db.membership.count({where:{userId:target.user.id}})).toBe(2);
+ expect(await financialSnapshot()).toBe(before);
+});
+test('unit access writes are owner-only, tenant-safe, optimistic and concurrently idempotent',async()=>{
+ const target=await accessMember(),main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.company.id,isDefault:true}}),foreign=await db.businessUnit.findFirstOrThrow({where:{companyId:b.company.id,isDefault:true}});
+ const input={expected:{mode:'ALL',unitIds:[]},policy:{mode:'SELECTED',unitIds:[main.id]},reason:'ACCESS_REVIEW'};
+ await Promise.all([unitAccess.save(a.actor,target.member.id,input),unitAccess.save(a.actor,target.member.id,input)]);
+ expect(await db.administrativeAudit.count({where:{entityId:target.member.id,action:'TEAM_UNIT_ACCESS_CHANGED'}})).toBe(1);
+ await expect(unitAccess.save(a.actor,target.member.id,{...input,policy:{mode:'SELECTED',unitIds:[]}})).rejects.toMatchObject({response:{code:'UNIT_ACCESS_CHANGED'}});
+ const current=await unitAccess.get(a.actor,target.member.id);
+ await expect(unitAccess.save(a.actor,target.member.id,{...input,expected:current,policy:{mode:'SELECTED',unitIds:[foreign.id]}})).rejects.toThrow('Unidade');
+ await expect(unitAccess.get(b.actor,target.member.id)).rejects.toThrow('Vínculo');
+ await expect(unitAccess.save(target.actor,target.member.id,input)).rejects.toThrow();
+ await expect(unitAccess.save(a.actor,a.actor.membershipId,input)).rejects.toThrow();
+ await expect(unitAccess.save(a.actor,target.member.id,{...input,expected:current,policy:{mode:'ALL',unitIds:[main.id]}})).rejects.toThrow();
+});
+test('limiting professional units refuses upcoming commitments and open work without deleting their history',async()=>{
+ const target=await accessMember('PROFESSIONAL');
+ const profile=await db.professionalProfile.create({data:{companyId:a.company.id,membershipId:target.member.id,displayName:'QA profissional unidades'}});
+ const service=await db.service.create({data:{companyId:a.company.id,name:'QA serviço',durationMinutes:30,priceCents:100,professionalLinks:{create:{professionalId:profile.id}}}});
+ const customer=await db.customerProfile.create({data:{companyId:a.company.id,name:'QA cliente',phone:'+5511990000000'}});
+ const startsAt=new Date(Date.now()+86400000),endsAt=new Date(startsAt.getTime()+1800000);
+ const request=await db.bookingRequest.create({data:{companyId:a.company.id,customerId:customer.id,status:'CONFIRMED',idempotencyKey:randomUUID(),holdExpiresAt:endsAt,termsVersion:'QA',privacyVersion:'QA',items:{create:{serviceId:service.id,professionalId:profile.id,serviceName:service.name,priceCents:100,durationMinutes:30,startsAt,endsAt}}}});
+ const ops=new OperationsService(db as never,rights),sale=await ops.openSale(a.actor,{customerId:customer.id,idempotencyKey:randomUUID()});
+ await ops.addLine(a.actor,sale.id,{serviceId:service.id,professionalId:profile.id});
+ const main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.company.id,isDefault:true}});
+ const preserved={mode:'SELECTED',unitIds:[main.id]};
+ await unitAccess.save(a.actor,target.member.id,{expected:{mode:'ALL',unitIds:[]},policy:preserved,reason:'ACCESS_REVIEW'});
+ const input={expected:preserved,policy:{mode:'SELECTED',unitIds:[]},reason:'STAFF_RESPONSIBILITY_CHANGE'};
+ await expect(unitAccess.save(a.actor,target.member.id,input)).rejects.toMatchObject({response:{code:'UNIT_ACCESS_PENDING_WORK',upcomingItems:1,openItems:1}});
+ expect(await unitAccess.get(a.actor,target.member.id)).toEqual(preserved);
+ await new BookingsService(db as never,rights).cancel(a.company.id,request.id,a.actor.userId,'QA acompanhar compromisso');
+ await ops.cancel(a.actor,sale.id,{reason:'QA encerrar comanda'});
+ await unitAccess.save(a.actor,target.member.id,input);
+ expect(await db.bookingRequestItem.count({where:{requestId:request.id}})).toBe(1);
+ expect(await db.posSaleLine.count({where:{saleId:sale.id}})).toBe(1);
+ expect(await db.professionalProfile.count({where:{membershipId:target.member.id}})).toBe(1);
+});
+test('unit access audit failure rolls mode and grants back atomically',async()=>{
+ const target=await accessMember(),main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.company.id,isDefault:true}});
+ await pool.query(`CREATE FUNCTION qa_unit_access_audit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='TEAM_UNIT_ACCESS_CHANGED' THEN RAISE EXCEPTION 'QA_AUDIT_FAIL'; END IF; RETURN NEW; END $$; CREATE TRIGGER qa_unit_access_audit_fail BEFORE INSERT ON "AdministrativeAudit" FOR EACH ROW EXECUTE FUNCTION qa_unit_access_audit_fail()`);
+ try{
+  await expect(unitAccess.save(a.actor,target.member.id,{expected:{mode:'ALL',unitIds:[]},policy:{mode:'SELECTED',unitIds:[main.id]},reason:'ACCESS_REVIEW'})).rejects.toThrow('QA_AUDIT_FAIL');
+  expect(await unitAccess.get(a.actor,target.member.id)).toEqual({mode:'ALL',unitIds:[]});
+  expect(await db.membershipUnitAccess.count({where:{membershipId:target.member.id}})).toBe(0);
+ }finally{await pool.query('DROP TRIGGER qa_unit_access_audit_fail ON "AdministrativeAudit";DROP FUNCTION qa_unit_access_audit_fail()');}
+});

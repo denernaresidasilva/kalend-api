@@ -1,3 +1,4 @@
+import {UnitAccessService} from './unit-access.service.js';
 import { UnitGuard, StaffUnitGuard } from './unit.guard.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { UnitSessionService } from './unit-session.service.js';
@@ -25,10 +26,12 @@ import { UnitsService } from './units.service.js';
 @UseGuards(TenantGuard, ProductAccessGuard)
 @TenantRoles('OWNER')
 export class UnitsController {
-  constructor(@Inject(UnitsService) private readonly service: UnitsService) {}
+  constructor(@Inject(UnitsService) private readonly service: UnitsService,@Inject(UnitAccessService)private readonly access:UnitAccessService) {}
   @Get() list(@Req() req: AuthRequest, @Query() q: Record<string, string>) {
     return this.service.list(operator(req), q);
   }
+  @Get('access/:id') accessPolicy(@Req()req:AuthRequest,@Param('id',new ParseUUIDPipe())id:string){return this.access.get(operator(req),id);}
+  @Post('access/:id') saveAccess(@Req()req:AuthRequest,@Param('id',new ParseUUIDPipe())id:string,@Body()body:unknown){return this.access.save(operator(req),id,body);}
   @Get(':id/catalog') catalog(
     @Req() req: AuthRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -79,7 +82,7 @@ export class UnitSessionController {
 @Module({
   imports: [BillingModule],
   controllers: [UnitsController, UnitSessionController],
-  providers: [UnitsService, UnitSessionService, UnitGuard, StaffUnitGuard],
+  providers: [UnitAccessService, UnitsService, UnitSessionService, UnitGuard, StaffUnitGuard],
   exports: [UnitSessionService, UnitGuard, StaffUnitGuard],
 })
 export class UnitsModule {}

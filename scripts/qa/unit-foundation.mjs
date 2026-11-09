@@ -62,6 +62,7 @@ export async function runUnitFoundationSmoke(root){
   const pro=await login('A_PROFESSIONAL');await pro.page.goto(identity.web+'/conta/configuracoes/unidades');await expect(pro.page.getByText('Somente o proprietário pode gerenciar as unidades.',{exact:true})).toBeVisible();if((await pro.c.request.get(identity.api+'/units')).status()!==403)throw Error('PROFESSIONAL_UNIT_ACCESS_ALLOWED');
   if((await owner.c.request.post(identity.api+'/units/'+id+'/activate',{data:{}})).status()!==404)throw Error('UNSCOPED_UNIT_ACTIVATION_ROUTE_AVAILABLE');
   results.push({case:'TENANT_ROLE_BODY_SCOPE_AND_ADDITIONAL_OPERATIONAL_ACTIVATION_UNAVAILABLE',status:'PASS'});
+  const {runUnitAccessSmoke}=await import('./unit-access.mjs');results.push(await runUnitAccessSmoke(root));
   if(failures.length)throw Error('UNIT_PAGE_ERRORS');
  }catch(error){for(let i=0;i<contexts.length;i++)for(const p of contexts[i].pages())await p.screenshot({path:root+'/artifacts/unit-foundation-failure-'+i+'.png',fullPage:true}).catch(()=>{});results.push({case:'UNIT_FOUNDATION_SMOKE',status:'FAIL',code:error.message});throw error;}
  finally{for(let i=0;i<contexts.length;i++){await contexts[i].tracing.stop({path:root+'/artifacts/unit-foundation-'+i+'.trace.private.zip'}).catch(()=>{});await contexts[i].close();}await browser.close();writeFileSync(root+'/unit-foundation-smoke.json',JSON.stringify({environment:'EXCLUSIVE_LOCAL_QA',officialHomologation:false,operationalMultiUnitModuleComplete:false,results,failures},null,2));}
