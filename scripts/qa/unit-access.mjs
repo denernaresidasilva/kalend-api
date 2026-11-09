@@ -11,6 +11,8 @@ export async function runUnitAccessSmoke(root){
  try{
   const owner=await context('A_OWNER'),page=await owner.newPage();page.setDefaultTimeout(20000);page.on('pageerror',()=>failures.push('UNIT_ACCESS_PAGE_ERROR'));
   await page.addLocatorHandler(page.locator('.k-push-prompt'),()=>page.locator('.k-push-prompt').getByRole('button',{name:'Agora não',exact:true}).click());
+  await page.goto(identity.web+'/painel/proprietario');
+  const selector=page.getByRole('region',{name:'Unidade de trabalho',exact:true});await selector.locator('summary').click();await expect(selector.getByLabel('Unidade autorizada',{exact:true})).toBeVisible();await expect(selector.getByRole('option',{name:'Principal',exact:true})).toHaveCount(1);await expect(selector.getByRole('button',{name:'Usar unidade',exact:true})).toBeDisabled();
   await page.goto(identity.web+'/conta/configuracoes/equipe');await expect(page.getByRole('heading',{name:'Permissões da equipe',exact:true})).toBeVisible();
   const staff=identity.accounts.find(a=>a.label==='A_RECEPTIONIST'),team=await(await owner.request.get(identity.api+'/team')).json(),member=team.members.find(m=>m.user.id===staff.userId);
   if(!member)throw Error('UNIT_ACCESS_QA_STAFF_REQUIRED');
@@ -25,9 +27,11 @@ export async function runUnitAccessSmoke(root){
   if(stale.status()!==409)throw Error('UNIT_ACCESS_STALE_OVERWRITE_ALLOWED');
   await area.getByLabel('Principal',{exact:true}).uncheck();await area.getByLabel('Confirmo que este vínculo ficará sem acesso operacional a unidades.',{exact:true}).check();await save();
   const staffContext=await context('A_RECEPTIONIST'),blocked=await staffContext.request.get(identity.api+'/operations/board');if(blocked.status()!==403||(await blocked.json()).code!=='UNIT_ACCESS_REQUIRED')throw Error('UNIT_ACCESS_REVOCATION_NOT_ENFORCED');
+  const staffPage=await staffContext.newPage();staffPage.setDefaultTimeout(20000);await staffPage.goto(identity.web+'/painel/recepcionista');const staffSelector=staffPage.getByRole('region',{name:'Unidade de trabalho',exact:true});await staffSelector.locator('summary').click();await expect(staffSelector.getByText('Nenhuma unidade operacional autorizada.',{exact:false})).toBeVisible();
   const me=await staffContext.request.get(identity.api+'/auth/me');if(me.status()!==200||(await me.json()).user.id!==staff.userId)throw Error('UNIT_ACCESS_REVOKED_PERSONAL_IDENTITY');
   await area.getByLabel('Permissão de unidades de '+member.user.name,{exact:true}).selectOption('ALL');await save();
   if((await staffContext.request.get(identity.api+'/operations/board')).status()!==200)throw Error('UNIT_ACCESS_RESTORATION_NOT_ENFORCED');
+  await staffSelector.getByRole('button',{name:'Atualizar unidades autorizadas',exact:true}).click();await expect(staffSelector.getByLabel('Unidade autorizada',{exact:true})).toHaveValue(main.id);
   for(const width of [320,360,375,390,430,768,1024,1366]){await page.setViewportSize({width,height:900});if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('UNIT_ACCESS_LAYOUT_OVERFLOW_'+width);}
   await page.screenshot({path:root+'/artifacts/unit-access.png',fullPage:true});if(failures.length)throw Error('UNIT_ACCESS_PAGE_ERRORS');
   return {case:'REAL_TEAM_UNIT_POLICY_REVOKES_RESTORES_CURRENT_SESSION_WITH_OPTIMISTIC_CONFLICT_AND_EIGHT_WIDTHS',status:'PASS'};
