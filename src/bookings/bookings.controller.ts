@@ -1,3 +1,4 @@
+import {operator} from '../auth/operator.js';
 import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import {UnitGuard} from '../units/unit.guard.js';
 import { Body, Controller, ForbiddenException, UnauthorizedException, Get, Header, Sse, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
@@ -72,23 +73,27 @@ export class TenantBookingsController {
     @Inject(CustomerAccessService) private readonly customers: CustomerAccessService,
   ) {}
 
+  @Get('catalog/management')
+  @TenantRoles('OWNER','ADMIN')
+  managementCatalog(@Req()req:AuthRequest){return this.service.managementCatalog(operator(req));}
+
   @Get('members')
   @TenantRoles('OWNER', 'ADMIN')
   members(@Req() req: AuthRequest) { return this.service.members(req.tenant!.companyId); }
 
   @Get('professionals')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
-  professionals(@Req() req: AuthRequest) { return this.service.professionals(req.tenant!.companyId); }
+  professionals(@Req() req: AuthRequest) { return this.service.professionals(req.tenant!.companyId,req.tenant!.unitId??null); }
 
   @Patch('services/:id')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
-  updateService(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) { return this.service.updateService(req.tenant!.companyId, id, body); }
+  updateService(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) { return this.service.updateService(req.tenant!.companyId, id, body,operator(req)); }
 
   @Patch('professionals/:id')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
-  updateProfessional(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) { return this.service.updateProfessional(req.tenant!.companyId, id, body); }
+  updateProfessional(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) { return this.service.updateProfessional(req.tenant!.companyId, id, body,operator(req)); }
 
   @Get('customers')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
@@ -134,40 +139,40 @@ export class TenantBookingsController {
   @Get('services')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST', 'PROFESSIONAL')
   services(@Req() req: AuthRequest) {
-    return this.service.listServices(req.tenant!.companyId);
+    return this.service.listServices(req.tenant!.companyId,req.tenant!.unitId??null);
   }
 
   @Post('services')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   createService(@Req() req: AuthRequest, @Body() body: unknown) {
-    return this.service.createService(req.tenant!.companyId, body);
+    return this.service.createService(req.tenant!.companyId, body,req.tenant!.unitId??null,operator(req));
   }
 
   @Post('setup/first-service')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   setupFirstService(@Req() req: AuthRequest, @Body() body: unknown) {
-    return this.service.setupFirstService(req.tenant!.companyId, body);
+    return this.service.setupFirstService(req.tenant!.companyId, body,req.tenant!.unitId??null,operator(req));
   }
 
   @Post('professionals')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   createProfessional(@Req() req: AuthRequest, @Body() body: unknown) {
-    return this.service.createProfessional(req.tenant!.companyId, body);
+    return this.service.createProfessional(req.tenant!.companyId, body,req.tenant!.unitId??null,operator(req));
   }
 
   @Post('professionals/:id/availability')
   @TenantRoles('OWNER', 'ADMIN')
   availability(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
-    return this.service.setAvailability(req.tenant!.companyId, id, body,req.tenant!.unitId??null);
+    return this.service.setAvailability(req.tenant!.companyId, id, body,req.tenant!.unitId??null,operator(req));
   }
 
   @Post('services/:id/professionals')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')
   linkProfessionals(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
-    return this.service.linkProfessionalServices(req.tenant!.companyId, id, body);
+    return this.service.linkProfessionalServices(req.tenant!.companyId, id, body,operator(req));
   }
 }

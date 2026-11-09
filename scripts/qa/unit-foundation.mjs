@@ -63,6 +63,7 @@ export async function runUnitFoundationSmoke(root){
   if((await owner.c.request.post(identity.api+'/units/'+id+'/activate',{data:{}})).status()!==404)throw Error('UNSCOPED_UNIT_ACTIVATION_ROUTE_AVAILABLE');
   results.push({case:'TENANT_ROLE_BODY_SCOPE_AND_ADDITIONAL_OPERATIONAL_ACTIVATION_UNAVAILABLE',status:'PASS'});
   const {runUnitAccessSmoke}=await import('./unit-access.mjs');results.push(await runUnitAccessSmoke(root));
+  const {runCatalogManagementSmoke}=await import('./catalog-management.mjs');results.push(await runCatalogManagementSmoke(root));
   if(failures.length)throw Error('UNIT_PAGE_ERRORS');
  }catch(error){for(let i=0;i<contexts.length;i++)for(const p of contexts[i].pages())await p.screenshot({path:root+'/artifacts/unit-foundation-failure-'+i+'.png',fullPage:true}).catch(()=>{});results.push({case:'UNIT_FOUNDATION_SMOKE',status:'FAIL',code:error.message});throw error;}
  finally{for(let i=0;i<contexts.length;i++){await contexts[i].tracing.stop({path:root+'/artifacts/unit-foundation-'+i+'.trace.private.zip'}).catch(()=>{});await contexts[i].close();}await browser.close();writeFileSync(root+'/unit-foundation-smoke.json',JSON.stringify({environment:'EXCLUSIVE_LOCAL_QA',officialHomologation:false,operationalMultiUnitModuleComplete:false,results,failures},null,2));}

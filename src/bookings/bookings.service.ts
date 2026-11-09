@@ -1,3 +1,8 @@
+import {bindCreatedService,bindCreatedProfessional} from '../units/created-catalog.js';
+import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
+import {assertUnitAccess} from '../units/unit-domain.js';
+import {administrativeAudit} from '../common/administrative-audit.js';
+import type {Operator} from '../operations/operations.service.js';
 import {catalogScope,professionalUnitScope} from '../units/unit-catalog.js';
 import {assertNewUnitOperation} from '../units/unit-domain.js';
 import {resourceLock,resourceIds,resourceCalendar,assertResources,reserveResources} from '../resources/resource-domain.js';
@@ -42,6 +47,15 @@ export class BookingsService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(EntitlementsService) private readonly entitlements: EntitlementsService,
   ) {}
+
+  private async catalogActor(tx:Prisma.TransactionClient,companyId:string,actor:Operator|undefined,shared=true){
+    if(!actor)return;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${companyId+':operations'},0))::text`;
+    const member=await tx.membership.findFirst({where:{id:actor.membershipId,companyId,userId:actor.userId,role:actor.role as never,isActive:true,user:{isActive:true},company:{isActive:true,administrativeStatus:'ACTIVE'}}});
+    if(actor.companyId!==companyId||!member||!['OWNER','ADMIN'].includes(member.role))throw new ForbiddenException();
+    await assertUnitAccess(tx,actor,member);await this.entitlements.current(companyId,tx);
+    if(shared)await assertCompanySettingsAccess(tx,companyId,actor.userId);
+  }
 
   private async publicCompany(slug: string) {
     const company = await this.prisma.company.findUnique({ where: { slug }, select: { id: true, name: true, slug: true, timezone: true, isActive: true, administrativeStatus: true } });
@@ -265,25 +279,31 @@ export class BookingsService {
     return { date: dateValue, timezone: company.timezone, items };
   }
 
-  async listServices(companyId: string) {
-    return this.prisma.service.findMany({ where: { companyId }, include: { professionalLinks: { select: { professionalId: true } } }, orderBy: { createdAt: 'desc' } });
+  async listServices(companyId: string,unitId:string|null=null) {
+    return this.prisma.service.findMany({ where: { companyId,...catalogScope(unitId) }, include: { professionalLinks: { select: { professionalId: true } } }, orderBy: { createdAt: 'desc' } });
   }
 
-  async createService(companyId: string, input: unknown) {
+  async createService(companyId: string, input: unknown,unitId:string|null=null,actor?:Operator) {
     const body = object(input, ['name', 'description', 'category', 'durationMinutes', 'priceCents', 'public', 'professionalIds']);
     const durationMinutes = body.durationMinutes; const priceCents = body.priceCents;
     integer(durationMinutes, 'durationMinutes', 1, 1440); integer(priceCents, 'priceCents', 0, 100_000_000);
     if (body.public !== undefined && typeof body.public !== 'boolean') throw new BadRequestException('Campo inválido: public.');
     if (body.professionalIds !== undefined && (!Array.isArray(body.professionalIds) || body.professionalIds.length > 100)) throw new BadRequestException('Lista de profissionais inválida.');
     const ids = [...new Set(((body.professionalIds ?? []) as unknown[]).map(uuid))];
-    return this.prisma.$transaction(async tx => {
-      const count = await tx.professionalProfile.count({ where: { id: { in: ids }, companyId, active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } } });
+    return withBillingConflictRetry(()=>this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${companyId+':operations'},0))::text`;
+      if(actor){if(actor.companyId!==companyId)throw new ForbiddenException();await assertCompanySettingsAccess(tx,companyId,actor.userId);}
+      const unit=await assertNewUnitOperation(tx,{companyId,unitId},this.entitlements);
+      const count = await tx.professionalProfile.count({ where: { id: { in: ids }, companyId, active: true, ...professionalUnitScope(unitId) } });
       if (count !== ids.length) throw new BadRequestException('Profissionais não disponíveis nesta empresa.');
-      return tx.service.create({ data: { companyId, name: string(body.name, 'name', 120), description: body.description === undefined ? null : string(body.description, 'description', 2000), category: body.category === undefined ? null : string(body.category, 'category', 100), durationMinutes: durationMinutes as number, priceCents: priceCents as number, public: body.public as boolean | undefined, professionalLinks: { create: ids.map(professionalId => ({ professionalId })) } } });
-    });
+      const service=await tx.service.create({ data: { companyId, name: string(body.name, 'name', 120), description: body.description === undefined ? null : string(body.description, 'description', 2000), category: body.category === undefined ? null : string(body.category, 'category', 100), durationMinutes: durationMinutes as number, priceCents: priceCents as number, public: body.public as boolean | undefined, professionalLinks: { create: ids.map(professionalId => ({ professionalId })) } } });
+      await bindCreatedService(tx,companyId,unit,service.id);
+      if(actor)await administrativeAudit(tx,actor.userId,'SERVICE',service.id,'SERVICE_CREATED',{unitId:unit.isDefault?null:unit.id},companyId);
+      return service;
+    },{isolationLevel:'Serializable'}));
   }
 
-  async setupFirstService(companyId: string, input: unknown) {
+  async setupFirstService(companyId: string, input: unknown,unitId:string|null=null,actor?:Operator) {
     const body = object(input, ['service', 'professional', 'availability']);
     const serviceInput = object(body.service, ['name', 'description', 'category', 'durationMinutes', 'priceCents']);
     const professionalInput = object(body.professional, ['membershipId', 'displayName']);
@@ -298,39 +318,73 @@ export class BookingsService {
       return { weekday: entry.weekday as number, startMinute: entry.startMinute as number, endMinute: entry.endMinute as number };
     });
     assertNoScheduleOverlap(windows);
-    return this.prisma.$transaction(async (tx) => {
-      const member = await tx.membership.findFirst({ where: { id: membershipId, companyId, isActive: true, role: { in: ['PROFESSIONAL', 'OWNER', 'ADMIN'] } } });
+    return withBillingConflictRetry(()=>this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${companyId+':operations'},0))::text`;
+      if(actor){if(actor.companyId!==companyId)throw new ForbiddenException();await assertCompanySettingsAccess(tx,companyId,actor.userId);}
+      const unit=await assertNewUnitOperation(tx,{companyId,unitId},this.entitlements),canonical=unit.isDefault?null:unit.id;
+      const member = await tx.membership.findFirst({ where: { id: membershipId, companyId, isActive: true,user:{isActive:true}, role: { in: ['PROFESSIONAL', 'OWNER', 'ADMIN'] } } });
       if (!member) throw new ForbiddenException('Vínculo profissional não autorizado para esta empresa.');
-      const current = await tx.professionalProfile.count({ where: { companyId, active: true } });
-      await this.entitlements.assertLimit(tx, companyId, 'professionals', current);
+      await assertUnitAccess(tx,{companyId,unitId:canonical,userId:member.userId,membershipId:member.id,role:member.role},member);
+      const existing=await tx.professionalProfile.findFirst({where:{companyId,membershipId},include:{availability:{where:{unitId:canonical}}}});
+      if(existing&&!existing.active)throw new ConflictException('Reative o profissional existente antes de vinculá-lo.');
+      if(!existing){const current=await tx.professionalProfile.count({where:{companyId,active:true}});await this.entitlements.assertLimit(tx,companyId,'professionals',current);}
       const service = await tx.service.create({ data: { companyId, name: string(serviceInput.name, 'name', 120), description: serviceInput.description === undefined ? null : string(serviceInput.description, 'description', 2000), category: serviceInput.category === undefined ? null : string(serviceInput.category, 'category', 100), durationMinutes: durationMinutes as number, priceCents: priceCents as number } });
-      const professional = await tx.professionalProfile.create({ data: { companyId, membershipId, displayName: string(professionalInput.displayName, 'displayName', 120), availability: { create: windows }, services: { create: [{ serviceId: service.id }] } }, include: { availability: true, services: true } });
-      return { service, professional };
-    }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 });
+      const displayName=string(professionalInput.displayName,'displayName',120);
+      const newWindows=windows.map(w=>({...w,unitId:canonical}));
+      const professional=existing
+        ? await tx.professionalProfile.update({where:{id:existing.id},data:{services:{create:{serviceId:service.id}},...(!existing.availability.length?{availability:{create:newWindows}}:{})},include:{availability:{where:{unitId:canonical}},services:true}})
+        : await tx.professionalProfile.create({data:{companyId,membershipId,displayName,availability:{create:newWindows},services:{create:{serviceId:service.id}}},include:{availability:{where:{unitId:canonical}},services:true}});
+      await bindCreatedService(tx,companyId,unit,service.id);
+      await bindCreatedProfessional(tx,companyId,unit,professional.id,!existing);
+      if(actor)await administrativeAudit(tx,actor.userId,'SERVICE',service.id,'FIRST_SERVICE_CONFIGURED',{unitId:canonical,professionalId:professional.id,reusedProfessional:!!existing},companyId);
+      return { service, professional, professionalReused:!!existing, availabilityPreserved:!!existing?.availability.length };
+    }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 }));
+  }
+
+  async managementCatalog(actor:Operator){
+    return this.prisma.$transaction(async tx=>{
+      const member=await tx.membership.findFirst({where:{id:actor.membershipId,companyId:actor.companyId,userId:actor.userId,role:actor.role as never,isActive:true,user:{isActive:true},company:{isActive:true,administrativeStatus:'ACTIVE'}}});
+      if(!member||!['OWNER','ADMIN'].includes(member.role))throw new ForbiddenException();
+      await assertUnitAccess(tx,actor,member);await this.entitlements.current(actor.companyId,tx);
+      const sharedAllowed=member.role==='OWNER'||member.unitAccessMode==='ALL',unitId=actor.unitId??null;
+      const [services,professionals,members]=await Promise.all([
+        sharedAllowed?tx.service.findMany({where:{companyId:actor.companyId},include:{professionalLinks:{select:{professionalId:true}}},orderBy:{createdAt:'desc'}}):Promise.resolve([]),
+        tx.professionalProfile.findMany({where:{companyId:actor.companyId,...(sharedAllowed?{}:catalogScope(unitId))},select:{id:true,membershipId:true,displayName:true,active:true,availability:{where:{unitId},select:{weekday:true,startMinute:true,endMinute:true,active:true}},unitLinks:{where:{unit:unitId?{id:unitId}:{isDefault:true}},select:{unitId:true}}},orderBy:{displayName:'asc'}}),
+        sharedAllowed?tx.membership.findMany({where:{companyId:actor.companyId,isActive:true,user:{isActive:true,isSuperAdmin:false},role:{in:['OWNER','ADMIN','PROFESSIONAL']}},select:{id:true,role:true,user:{select:{name:true}}},orderBy:{createdAt:'asc'}}):Promise.resolve([]),
+      ]);
+      return {sharedAllowed,services,professionals:professionals.map(({unitLinks,...p})=>({...p,unitPublished:unitLinks.length>0})),members};
+    });
   }
 
   async members(companyId: string) {
     return this.prisma.membership.findMany({ where: { companyId, isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } }, select: { id: true, role: true, user: { select: { name: true } } }, orderBy: { createdAt: 'asc' } });
   }
 
-  async professionals(companyId: string) {
-    return this.prisma.professionalProfile.findMany({ where: { companyId }, select: { id: true, membershipId: true, displayName: true, active: true, availability: { select: { weekday: true, startMinute: true, endMinute: true, active: true } }, services: { select: { serviceId: true } } }, orderBy: { displayName: 'asc' } });
+  async professionals(companyId: string,unitId:string|null=null) {
+    return this.prisma.professionalProfile.findMany({ where: { companyId,...catalogScope(unitId) }, select: { id: true, membershipId: true, displayName: true, active: true, availability: {where:{unitId}, select: { weekday: true, startMinute: true, endMinute: true, active: true } }, services: { select: { serviceId: true } } }, orderBy: { displayName: 'asc' } });
   }
 
-  async createProfessional(companyId: string, input: unknown) {
+  async createProfessional(companyId: string, input: unknown,unitId:string|null=null,actor?:Operator) {
     const body = object(input, ['membershipId', 'displayName']);
     const membershipId = uuid(body.membershipId);
     return withBillingConflictRetry(() => this.prisma.$transaction(async tx => {
-      const member = await tx.membership.findFirst({ where: { id: membershipId, companyId, isActive: true, role: { in: ['PROFESSIONAL', 'OWNER', 'ADMIN'] } } });
+      const member = await tx.membership.findFirst({ where: { id: membershipId, companyId, isActive: true,user:{isActive:true}, role: { in: ['PROFESSIONAL', 'OWNER', 'ADMIN'] } } });
       if (!member) throw new ForbiddenException('Vínculo profissional não autorizado para esta empresa.');
-      if (await tx.professionalProfile.findFirst({ where: { companyId, membershipId } })) throw new ConflictException('Profissional já cadastrado.');
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${companyId+':operations'},0))::text`;
+      if(actor){if(actor.companyId!==companyId)throw new ForbiddenException();await assertCompanySettingsAccess(tx,companyId,actor.userId);}
+      const unit=await assertNewUnitOperation(tx,{companyId,unitId},this.entitlements);
+      await assertUnitAccess(tx,{companyId,unitId:unit.isDefault?null:unit.id,userId:member.userId,membershipId:member.id,role:member.role},member);
+      if (await tx.professionalProfile.findFirst({ where: { companyId, membershipId } })) throw new ConflictException('Profissional já cadastrado. Vincule o cadastro existente à unidade.');
       const count = await tx.professionalProfile.count({ where: { companyId, active: true } });
       await this.entitlements.assertLimit(tx, companyId, 'professionals', count);
-      return tx.professionalProfile.create({ data: { companyId, membershipId, displayName: string(body.displayName, 'displayName', 120) } });
+      const professional=await tx.professionalProfile.create({ data: { companyId, membershipId, displayName: string(body.displayName, 'displayName', 120) } });
+      await bindCreatedProfessional(tx,companyId,unit,professional.id,true);
+      if(actor)await administrativeAudit(tx,actor.userId,'PROFESSIONAL_PROFILE',professional.id,'PROFESSIONAL_CREATED',{unitId:unit.isDefault?null:unit.id},companyId);
+      return professional;
     }, { isolationLevel: 'Serializable' }));
   }
 
-  async updateService(companyId: string, id: string, input: unknown) {
+  async updateService(companyId: string, id: string, input: unknown,actor?:Operator) {
     const body = object(input, ['name', 'description', 'category', 'durationMinutes', 'priceCents', 'active', 'public', 'professionalIds']);
     const data: Prisma.ServiceUpdateManyMutationInput = {};
     if (body.name !== undefined) data.name = string(body.name, 'name', 120);
@@ -341,35 +395,39 @@ export class BookingsService {
     if (!Object.keys(data).length) throw new BadRequestException('Informe uma alteração.');
     if (body.professionalIds !== undefined && (!Array.isArray(body.professionalIds) || body.professionalIds.length > 100)) throw new BadRequestException('Lista de profissionais inválida.');
     const ids = body.professionalIds === undefined ? undefined : [...new Set((body.professionalIds as unknown[]).map(uuid))];
-    return this.prisma.$transaction(async tx => {
-      if (ids && await tx.professionalProfile.count({ where: { companyId, id: { in: ids }, active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } } }) !== ids.length) throw new BadRequestException('Profissionais não disponíveis nesta empresa.');
+    return withBillingConflictRetry(()=>this.prisma.$transaction(async tx => {
+      await this.catalogActor(tx,companyId,actor,true);
+      if (ids && await tx.professionalProfile.count({ where: { companyId, id: { in: ids }, OR:[{active:true,membership:{isActive:true,role:{in:['OWNER','ADMIN','PROFESSIONAL']}}},{services:{some:{serviceId:id}}}] } }) !== ids.length) throw new BadRequestException('Profissionais não disponíveis nesta empresa.');
       const result = await tx.service.updateMany({ where: { id, companyId }, data });
       if (!result.count) throw new NotFoundException('Serviço não encontrado.');
       if (ids) {
         await tx.serviceProfessional.deleteMany({ where: { companyId, serviceId: id } });
         if (ids.length) await tx.serviceProfessional.createMany({ data: ids.map(professionalId => ({ companyId, serviceId: id, professionalId })) });
       }
+      if(actor)await administrativeAudit(tx,actor.userId,'SERVICE',id,'SERVICE_UPDATED',{fields:Object.keys(data),professionalSelectionChanged:ids!==undefined},companyId);
       return tx.service.findFirstOrThrow({ where: { id, companyId } });
-    });
+    },{isolationLevel:'Serializable'}));
   }
 
-  async updateProfessional(companyId: string, id: string, input: unknown) {
+  async updateProfessional(companyId: string, id: string, input: unknown,actor?:Operator) {
     const body = object(input, ['displayName', 'active']);
     if (body.active !== undefined && typeof body.active !== 'boolean') throw new BadRequestException('Status inválido.');
     const displayName = body.displayName === undefined ? undefined : string(body.displayName, 'displayName', 120);
     if (displayName === undefined && body.active === undefined) throw new BadRequestException('Informe uma alteração.');
     return withBillingConflictRetry(() => this.prisma.$transaction(async tx => {
+      await this.catalogActor(tx,companyId,actor,true);
       const current = await tx.professionalProfile.findFirst({ where: { id, companyId }, include: { membership: true } });
       if (!current) throw new NotFoundException('Profissional não encontrado.');
       if (body.active === true) {
         if (!current.membership.isActive || !['OWNER', 'ADMIN', 'PROFESSIONAL'].includes(current.membership.role)) throw new ForbiddenException('Vínculo profissional inativo.');
         if (!current.active) await this.entitlements.assertLimit(tx, companyId, 'professionals', await tx.professionalProfile.count({ where: { companyId, active: true } }));
       }
+      if(actor)await administrativeAudit(tx,actor.userId,'PROFESSIONAL_PROFILE',id,'PROFESSIONAL_UPDATED',{nameChanged:displayName!==undefined,activeChanged:body.active!==undefined},companyId);
       return tx.professionalProfile.update({ where: { id }, data: { displayName, active: body.active as boolean | undefined } });
     }, { isolationLevel: 'Serializable' }));
   }
 
-  async setAvailability(companyId: string, professionalId: string, input: unknown,unitId:string|null=null) {
+  async setAvailability(companyId: string, professionalId: string, input: unknown,unitId:string|null=null,actor?:Operator) {
     const body = object(input, ['windows']);
     if (!Array.isArray(body.windows) || body.windows.length > 70) throw new BadRequestException('Informe uma grade de horários válida.');
     const windows = body.windows.map((value) => {
@@ -379,26 +437,32 @@ export class BookingsService {
       return { companyId,unitId, professionalId, weekday: entry.weekday as number, startMinute: entry.startMinute as number, endMinute: entry.endMinute as number };
     });
     assertNoScheduleOverlap(windows);
-    return this.prisma.$transaction(async (tx) => {
+    return withBillingConflictRetry(()=>this.prisma.$transaction(async (tx) => {
+      await this.catalogActor(tx,companyId,actor,false);
+      if(actor&&(actor.unitId??null)!==unitId)throw new ForbiddenException();
       if (!(await tx.professionalProfile.findFirst({ where: { id: professionalId, companyId,...catalogScope(unitId) } }))) throw new NotFoundException('Profissional não encontrado nesta unidade.');
       await tx.professionalAvailability.deleteMany({ where: { companyId,unitId, professionalId } });
       if (windows.length) await tx.professionalAvailability.createMany({ data: windows });
+      if(actor)await administrativeAudit(tx,actor.userId,'PROFESSIONAL_PROFILE',professionalId,'PROFESSIONAL_AVAILABILITY_CHANGED',{unitId,windowsCount:windows.length},companyId);
       return tx.professionalAvailability.findMany({ where: { companyId,unitId, professionalId }, orderBy: [{ weekday: 'asc' }, { startMinute: 'asc' }] });
-    });
+    },{isolationLevel:'Serializable'}));
   }
 
-  async linkProfessionalServices(companyId: string, serviceId: string, input: unknown) {
+  async linkProfessionalServices(companyId: string, serviceId: string, input: unknown,actor?:Operator) {
     const body = object(input, ['professionalIds']);
     if (!Array.isArray(body.professionalIds) || body.professionalIds.length > 100) throw new BadRequestException('Lista de profissionais inválida.');
     const ids = [...new Set(body.professionalIds.map(uuid))];
-    return this.prisma.$transaction(async (tx) => {
+    return withBillingConflictRetry(()=>this.prisma.$transaction(async (tx) => {
+      await this.catalogActor(tx,companyId,actor,true);
       if (!(await tx.service.findFirst({ where: { id: serviceId, companyId } }))) throw new NotFoundException('Serviço não encontrado.');
-      const profiles = await tx.professionalProfile.findMany({ where: { companyId, id: { in: ids }, active: true, membership: { isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }, select: { id: true } });
+      const profiles = await tx.professionalProfile.findMany({ where: { companyId, id: { in: ids }, OR:[{active:true,membership:{isActive:true,role:{in:['OWNER','ADMIN','PROFESSIONAL']}}},{services:{some:{serviceId}}}] }, select: { id: true } });
       if (profiles.length !== ids.length) throw new BadRequestException('Um ou mais profissionais não pertencem à empresa.');
+      const before=actor?await tx.serviceProfessional.findMany({where:{companyId,serviceId},select:{professionalId:true}}):[];
       await tx.serviceProfessional.deleteMany({ where: { companyId, serviceId } });
       if (ids.length) await tx.serviceProfessional.createMany({ data: ids.map((professionalId) => ({ companyId, serviceId, professionalId })) });
+      if(actor)await administrativeAudit(tx,actor.userId,'SERVICE',serviceId,'PROFESSIONAL_SERVICE_LINKS_CHANGED',{before:before.map(p=>p.professionalId),after:ids},companyId);
       return tx.service.findFirstOrThrow({ where: { id: serviceId, companyId }, include: { professionalLinks: { include: { professional: true } } } });
-    });
+    },{isolationLevel:'Serializable'}));
   }
 }
 

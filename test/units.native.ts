@@ -2571,3 +2571,103 @@ test('branch-limited admins can move authorized stock but cannot mutate company-
  await ops.createProduct(manager,{name:'SKU autorizado QA',priceCents:1});
  await reviews.configure(manager,{publicEnabled:true});
 });
+
+import {bindCreatedService,bindCreatedProfessional} from '../src/units/created-catalog.js';
+test('bootstrap reuses professional identity and existing schedule without consuming another professional allowance',async()=>{
+ const target=await accessMember('PROFESSIONAL');
+ const prior=await db.professionalProfile.create({data:{companyId:a.company.id,membershipId:target.member.id,displayName:'Nome profissional preservado QA',availability:{create:{weekday:1,startMinute:600,endMinute:900}}},include:{availability:true}});
+ await db.plan.update({where:{id:a.plan.id},data:{maxProfessionals:1}});
+ const bookings=new BookingsService(db as never,rights);
+ const result=await bookings.setupFirstService(a.company.id,{service:{name:'Novo serviço QA',durationMinutes:30,priceCents:100},professional:{membershipId:target.member.id,displayName:'Outro nome digitado QA'},availability:[{weekday:2,startMinute:720,endMinute:780}]},null,a.actor);
+ expect(result.professional.id).toBe(prior.id);expect(result.professional.displayName).toBe(prior.displayName);
+ expect(result.professionalReused).toBe(true);expect(result.availabilityPreserved).toBe(true);
+ expect(await db.professionalAvailability.findMany({where:{professionalId:prior.id}})).toEqual(prior.availability);
+ expect(await db.professionalProfile.count({where:{companyId:a.company.id}})).toBe(1);
+ expect(await db.administrativeAudit.count({where:{entityId:result.service.id,action:'FIRST_SERVICE_CONFIGURED'}})).toBe(1);
+});
+test('concurrent first-service setup creates one professional and refuses draft operations without partial catalog writes',async()=>{
+ const target=await accessMember('PROFESSIONAL'),bookings=new BookingsService(db as never,rights);
+ await db.plan.update({where:{id:a.plan.id},data:{maxProfessionals:1}});
+ const body={service:{name:'Serviço inicial QA',durationMinutes:30,priceCents:100},professional:{membershipId:target.member.id,displayName:'Profissional único QA'},availability:[{weekday:1,startMinute:600,endMinute:900}]};
+ const results=await Promise.all([bookings.setupFirstService(a.company.id,body,null,a.actor),bookings.setupFirstService(a.company.id,{...body,service:{...body.service,name:'Outro serviço intencional QA'}},null,a.actor)]);
+ expect(results[0].professional.id).toBe(results[1].professional.id);
+ expect(results.filter(r=>r.professionalReused)).toHaveLength(1);
+ expect(await db.professionalProfile.count({where:{companyId:a.company.id}})).toBe(1);
+ const draft=await db.businessUnit.create({data:{companyId:a.company.id,name:'Cadastro QA draft',slug:'catalog-draft'}});
+ const serviceCount=await db.service.count({where:{companyId:a.company.id}});
+ await expect(bookings.setupFirstService(a.company.id,body,draft.id,a.actor)).rejects.toThrow('indisponível');
+ await expect(bookings.createService(a.company.id,{name:'Recusado QA',durationMinutes:30,priceCents:100},draft.id,a.actor)).rejects.toThrow('indisponível');
+ const another=await accessMember('PROFESSIONAL');
+ await expect(bookings.createProfessional(a.company.id,{membershipId:another.member.id,displayName:'Recusado QA'},draft.id,a.actor)).rejects.toThrow('indisponível');
+ expect(await db.service.count({where:{companyId:a.company.id}})).toBe(serviceCount);
+ expect(await db.professionalProfile.count({where:{companyId:a.company.id}})).toBe(1);
+});
+test('new-identity unit binding removes only its bootstrap main link and preserves reused professional publication',async()=>{
+ const draft=await db.businessUnit.create({data:{companyId:a.company.id,name:'Metadados QA draft',slug:'metadata-draft'}}),target=await accessMember('PROFESSIONAL');
+ const created=await db.$transaction(async tx=>{
+  const service=await tx.service.create({data:{companyId:a.company.id,name:'Preparação QA',durationMinutes:30,priceCents:100}});
+  const professional=await tx.professionalProfile.create({data:{companyId:a.company.id,membershipId:target.member.id,displayName:'Preparação QA'}});
+  await bindCreatedService(tx,a.company.id,draft,service.id);await bindCreatedProfessional(tx,a.company.id,draft,professional.id,true);
+  return {service,professional};
+ });
+ expect(await db.unitService.count({where:{serviceId:created.service.id,unit:{isDefault:true}}})).toBe(0);
+ expect(await db.unitProfessional.count({where:{professionalId:created.professional.id,unit:{isDefault:true}}})).toBe(0);
+ expect(await db.unitService.count({where:{serviceId:created.service.id,unitId:draft.id}})).toBe(1);
+ expect((await new BookingsService(db as never,rights).listServices(a.company.id)).some(s=>s.id===created.service.id)).toBe(false);
+ const main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.company.id,isDefault:true}});
+ await db.$transaction(tx=>bindCreatedProfessional(tx,a.company.id,main,created.professional.id,false));
+ expect(await db.unitProfessional.count({where:{professionalId:created.professional.id}})).toBe(2);
+ expect((await db.businessUnit.findUniqueOrThrow({where:{id:draft.id}})).activatedAt).toBeNull();
+});
+test('catalog creation rechecks limited administrator authority and rolls bootstrap back if audit persistence fails',async()=>{
+ const target=await accessMember('PROFESSIONAL'),manager=await accessMember(),main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.company.id,isDefault:true}}),bookings=new BookingsService(db as never,rights);
+ await unitAccess.save(a.actor,manager.member.id,{expected:{mode:'ALL',unitIds:[]},policy:{mode:'SELECTED',unitIds:[main.id]},reason:'ACCESS_REVIEW'});
+ const body={service:{name:'Bootstrap transacional QA',durationMinutes:30,priceCents:100},professional:{membershipId:target.member.id,displayName:'Identidade preservada QA'},availability:[{weekday:1,startMinute:600,endMinute:900}]};
+ await expect(bookings.createService(a.company.id,body.service,null,manager.actor)).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await expect(bookings.setupFirstService(a.company.id,body,null,manager.actor)).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await pool.query(`CREATE FUNCTION qa_catalog_bootstrap_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='FIRST_SERVICE_CONFIGURED' THEN RAISE EXCEPTION 'QA_BOOTSTRAP_AUDIT_FAIL'; END IF; RETURN NEW; END $$; CREATE TRIGGER qa_catalog_bootstrap_fail BEFORE INSERT ON "AdministrativeAudit" FOR EACH ROW EXECUTE FUNCTION qa_catalog_bootstrap_fail()`);
+ try{
+  await expect(bookings.setupFirstService(a.company.id,body,null,a.actor)).rejects.toThrow('QA_BOOTSTRAP_AUDIT_FAIL');
+  expect(await db.service.count({where:{companyId:a.company.id}})).toBe(0);
+  expect(await db.professionalProfile.count({where:{companyId:a.company.id}})).toBe(0);
+  expect(await db.professionalAvailability.count({where:{companyId:a.company.id}})).toBe(0);
+  expect(await db.unitService.count({where:{companyId:a.company.id}})).toBe(0);
+  expect(await db.unitProfessional.count({where:{companyId:a.company.id}})).toBe(0);
+ }finally{await pool.query('DROP TRIGGER qa_catalog_bootstrap_fail ON "AdministrativeAudit";DROP FUNCTION qa_catalog_bootstrap_fail()');}
+ const result=await bookings.setupFirstService(a.company.id,body,null,a.actor);
+ expect(result.professionalReused).toBe(false);
+ expect(await db.professionalProfile.count({where:{companyId:a.company.id}})).toBe(1);
+});
+test('management catalog preserves global associations while a limited manager sees only unit availability',async()=>{
+ const bookings=new BookingsService(db as never,rights),first=await accessMember('PROFESSIONAL'),second=await accessMember('PROFESSIONAL');
+ const main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.company.id,isDefault:true}}),draft=await db.businessUnit.create({data:{companyId:a.company.id,name:'Elegibilidade QA draft',slug:'eligibility-draft'}});
+ const p=await db.professionalProfile.create({data:{companyId:a.company.id,membershipId:first.member.id,displayName:'Profissional A QA',availability:{create:{weekday:1,startMinute:600,endMinute:900}}}});
+ const other=await db.professionalProfile.create({data:{companyId:a.company.id,membershipId:second.member.id,displayName:'Profissional B QA',availability:{create:{unitId:draft.id,weekday:2,startMinute:700,endMinute:900}}}});
+ await db.$transaction(tx=>bindCreatedProfessional(tx,a.company.id,draft,other.id,true));
+ const service=await bookings.createService(a.company.id,{name:'Serviço compartilhado QA',priceCents:100,durationMinutes:30,professionalIds:[p.id]},null,a.actor);
+ await bookings.linkProfessionalServices(a.company.id,service.id,{professionalIds:[p.id,other.id]},a.actor);
+ await bookings.updateProfessional(a.company.id,p.id,{active:false},a.actor);
+ const all=await bookings.managementCatalog(a.actor);
+ expect(all.sharedAllowed).toBe(true);expect(all.professionals.find(x=>x.id===other.id)?.unitPublished).toBe(false);
+ expect(all.professionals.find(x=>x.id===other.id)?.availability).toHaveLength(0);
+ expect(all.services.find(x=>x.id===service.id)?.professionalLinks).toHaveLength(2);
+ await bookings.updateService(a.company.id,service.id,{priceCents:200,professionalIds:[p.id,other.id]},a.actor);
+ expect(await db.serviceProfessional.count({where:{serviceId:service.id}})).toBe(2);
+ const inactiveMember=await accessMember('PROFESSIONAL'),unassigned=await db.professionalProfile.create({data:{companyId:a.company.id,membershipId:inactiveMember.member.id,displayName:'Inativo sem vínculo QA',active:false}});
+ await expect(bookings.linkProfessionalServices(a.company.id,service.id,{professionalIds:[p.id,unassigned.id]},a.actor)).rejects.toThrow();
+ expect(await db.serviceProfessional.count({where:{serviceId:service.id}})).toBe(2);
+ const manager=await accessMember();
+ await unitAccess.save(a.actor,manager.member.id,{expected:{mode:'ALL',unitIds:[]},policy:{mode:'SELECTED',unitIds:[main.id]},reason:'ACCESS_REVIEW'});
+ const restricted=await bookings.managementCatalog(manager.actor);
+ expect(restricted.sharedAllowed).toBe(false);expect(restricted.services).toEqual([]);expect(restricted.members).toEqual([]);
+ expect(restricted.professionals.some(x=>x.id===other.id)).toBe(false);
+ await bookings.setAvailability(a.company.id,p.id,{windows:[{weekday:3,startMinute:800,endMinute:900}]},null,manager.actor);
+ await expect(bookings.setAvailability(a.company.id,other.id,{windows:[]},null,manager.actor)).rejects.toThrow('nesta unidade');
+ await expect(bookings.updateService(a.company.id,service.id,{priceCents:999},manager.actor)).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await expect(bookings.updateProfessional(a.company.id,p.id,{active:true},manager.actor)).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await expect(bookings.linkProfessionalServices(a.company.id,service.id,{professionalIds:[]},manager.actor)).rejects.toMatchObject({response:{code:'COMPANY_SETTINGS_ACCESS_REQUIRED'}});
+ await unitAccess.save(a.actor,manager.member.id,{expected:{mode:'SELECTED',unitIds:[main.id]},policy:{mode:'SELECTED',unitIds:[]},reason:'ACCESS_REVIEW'});
+ await expect(bookings.setAvailability(a.company.id,p.id,{windows:[]},null,manager.actor)).rejects.toThrow();
+ expect((await db.professionalAvailability.findFirstOrThrow({where:{professionalId:p.id}})).weekday).toBe(3);
+ expect((await bookings.managementCatalog(b.actor)).professionals).toEqual([]);
+});
