@@ -6,7 +6,7 @@ PROD/main preservados. Sem cobranças reais ou mensagens a clientes reais.
 
 ## Estado atual
 
-Atualização 09/11/2026: implementação de multiunidades em etapas locais; SSE encerrado e escopo clínico/avaliações em fechamento. Equipe, widget, BI, campanhas, anamnese, avaliações, recursos e PWA anteriores preservados. Unidades adicionais permanecem DRAFT, com ativação bloqueada até concluir todos os domínios e testes entre duas unidades. As evidências iniciais abaixo são complementadas pelos registros cronológicos, especialmente24 em diante.
+Atualização 09/11/2026: implementação de multiunidades em etapas locais; SSE, escopo clínico/avaliações e IA encerrados localmente; vínculo de origem da Outbox em validação. Equipe, widget, BI, campanhas, anamnese, avaliações, recursos e PWA anteriores preservados. Unidades adicionais permanecem DRAFT, com ativação bloqueada até concluir todos os domínios e testes entre duas unidades. As evidências iniciais abaixo são complementadas pelos registros cronológicos, especialmente24 em diante.
 Documentos de auditoria preservados como baseline; não reauditar do zero.
 Alterações preexistentes preservadas: Web homologacao/scripts/inventory-dev.mjs e inspect-inventory-dom.private.mjs; históricos/caches API não rastreados. Não incluir arquivos privados/caches em commits.
 
@@ -490,3 +490,15 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - Critério adicional de release: não permitir ativação operacional de filiais durante coexistência de versões API que ignorem unidade. A publicação final deve atestar todos os processos API na revisão nova antes de liberar essa capacidade. Não usar rollback de código legado com unidades ativas sem recuperação compatível.
 
 - Regressão de espera/PDV fechada69/69 (`/tmp/kalend-unit-opportunity-native1.log`), clusteroztkm4 parado. Links legados principais e novas recusas/canonicalização mantêm a jornada financeira/espera anterior. Sem alteração de schema nesta correção.
+
+
+## Registro intermediário27 — Outbox vinculada à origem operacional
+
+- Retomada preservou API `dfd6dff`, Web `bfd93d9` e alterações ainda locais. Sem push/deploy. Clínico preservado `a6e2639`, IA `6fcca89`; arquivos privados/caches herdados continuam fora do escopo.
+- Migration aditiva local `20261109100000_outbox_unit_binding`: unidade nullable e indicador unitBound em eventos; FK composta, formato e imutabilidade por SQL. Sem UPDATE histórico ou financeiro. Principal canônicaNULL; legado só aceito se origem real for principal ou benefício global.
+- Origem derivada de pedido/venda/oportunidade/confirmação/carteira/consumo/ciclo/gift persistidos e pertencentes ao cliente/empresa. Expansão, dispatch e inbox revalidam origem, consentimento e fato atual. Aviso de ciclo vencido continua global; não inventado cliente para evento de comissão da equipe sem produtor.
+- Espera revalida vínculo/grant atual do profissional e disponibilidade de recursos antes da entrega. IDs inválidos recusados antes das consultas UUID. Templates/canais e preferências de inbox continuam aplicados.
+- Primeiro PostgreSQL69/69 aprovado (`/tmp/kalend-unit-outbox-native1.log`), clusterz8M4an parado. Unitários de notificações25/25 (`/tmp/kalend-unit-outbox-notification1.log`). Novo caso nativo verifica metadata imutável, origem divergente, grant revogado/restaurado e inbox idempotente. Rodada ampliada `/tmp/kalend-unit-outbox-native2.log` em execução; não antecipar resultado. Tsc inicialmente revelou narrowing de user em callback; corrigido capturando identidade validada, repetir tsc/lint antes do commit.
+- Próxima ação exata: fechar novo PostgreSQL70casos/tsc/lint, corrigir falhas, preservar snapshot local. Depois escopar jobs de follow-up e execução manual à unidade autorizada, controles de configuração global para ADMIN limitado, benefícios/financeiro e UI operacional. Filiais adicionais continuam DRAFT e SQL de ativação não foi removido.
+
+- Fechamento Outbox: PostgreSQL70/70 (`/tmp/kalend-unit-outbox-native2.log`), cluster6sNtdy parado; API completa1020/1020 em80arquivos (`/tmp/kalend-unit-outbox-api-full1.log`), tsc/lint sem erros, diff-check limpo. Revogação e restauração de grant testadas no destinatário e inbox; nenhum envio externo efetuado. Migration aplicada somente ao cluster efêmero QA.

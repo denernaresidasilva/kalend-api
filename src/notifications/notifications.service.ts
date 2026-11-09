@@ -1,3 +1,4 @@
+import {operationalRecipient} from '../operations/operational-messages.js';
 import { waitlistLink, safeWaitlistPath } from '../bookings/waitlist-link.js';
 import { OPERATIONAL_EVENTS, OPERATIONAL_LABELS, operationalEvent } from '../communication/operational-events.js';
 import {
@@ -278,7 +279,7 @@ export class NotificationsService {
     });
     return { inSystemEnabled: result.inSystemEnabled };
   }
-  /** Separate outbox cursor: inbox creation does not require any enabled delivery channel. */
+  /** Separate inbox cursor; operational facts and current consent are revalidated before presentation. */
   async ingest(options: { companyIds?: string[]; limit?: number; qaMode?: boolean } = {}) {
     if (options.companyIds && !options.companyIds.length)
       return { processed: 0, created: 0 };
@@ -295,8 +296,10 @@ export class NotificationsService {
           where: { id },
         });
         const presentation = presentations[event.event];
+        const operationalEligible=!operationalEvent(event.event)||(recent&&!!event.userId&&!!await operationalRecipient(tx,event,'IN_SYSTEM'));
         if (
           presentation &&
+          operationalEligible &&
           (!operationalEvent(event.event) || !!event.userId) &&
           recent &&
           (event.companyId ||

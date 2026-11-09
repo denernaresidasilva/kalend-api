@@ -292,3 +292,31 @@ it('protects legacy pending confirmation capabilities and removes spent URLs wit
  expect((spent.variables as Record<string,unknown>).__confirmationInvitationId).toBeDefined();
  expect(await db.bookingAttendanceEvent.count({where:{type:'PRESENCE_CONFIRMED'}})).toBe(1);
 });
+
+import { NotificationsService } from '../src/notifications/notifications.service.js';
+it('binds operational delivery to its immutable source, rechecks unit grants and protects the inbox', async()=>{
+ await enableWaitlist(); const c=await waitingCustomer();
+ await waitlist.join(a.slug,waitInput(c),c.actor.userId); await waitlist.match([a.id]);
+ const event=await db.globalCommunicationOutbox.findFirstOrThrow({where:{event:'OP_WAITLIST_AVAILABLE'}});
+ expect(event.unitBound).toBe(true); expect(event.unitId).toBeNull();
+ expect(await operationalRecipient(db,event,'IN_SYSTEM')).not.toBeNull();
+ expect(await operationalRecipient(db,{...event,unitBound:false},'PUSH')).not.toBeNull();
+ expect(await operationalRecipient(db,{...event,unitId:randomUUID()},'PUSH')).toBeNull();
+ expect(await operationalRecipient(db,{...event,variables:{...(event.variables as object),__opportunityId:'invalid-uuid'}},'PUSH')).toBeNull();
+ await expect(db.globalCommunicationOutbox.update({where:{id:event.id},data:{unitBound:false}})).rejects.toThrow('Immutable outbox');
+ await expect(db.globalCommunicationOutbox.update({where:{id:event.id},data:{companyId:b.id}})).rejects.toThrow();
+ const professional=a.members.find(m=>m.id===a.profiles[0].membershipId)!;
+ await db.membership.update({where:{id:professional.id},data:{unitAccessMode:'SELECTED'}});
+ expect(await operationalRecipient(db,event,'PUSH')).toBeNull();
+ const rejected=await db.globalCommunicationOutbox.create({data:{scope:'COMPANY',companyId:a.id,userId:c.actor.userId,event:event.event,businessKey:randomUUID(),variables:event.variables!,unitBound:true}});
+ const inbox=new NotificationsService(db as never);
+ await inbox.ingest({companyIds:[a.id]});
+ expect(await db.notification.count({where:{sourceKey:rejected.id}})).toBe(0);
+ const main=await db.businessUnit.findFirstOrThrow({where:{companyId:a.id,isDefault:true}});
+ await db.membershipUnitAccess.create({data:{companyId:a.id,membershipId:professional.id,unitId:main.id}});
+ expect(await operationalRecipient(db,event,'PUSH')).not.toBeNull();
+ const valid=await db.globalCommunicationOutbox.create({data:{scope:'COMPANY',companyId:a.id,userId:c.actor.userId,event:event.event,businessKey:randomUUID(),variables:event.variables!,unitBound:true}});
+ await inbox.ingest({companyIds:[a.id]}); await inbox.ingest({companyIds:[a.id]});
+ expect(await db.notification.count({where:{sourceKey:valid.id,userId:c.actor.userId}})).toBe(1);
+ expect(await db.notification.count({where:{sourceKey:rejected.id}})).toBe(0);
+});

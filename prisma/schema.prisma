@@ -723,6 +723,9 @@ model CompanyCommunicationTemplate {
 }
 
 model GlobalCommunicationOutbox {
+  unitId String? @db.Uuid
+  unitBound Boolean @default(false)
+  unit BusinessUnit? @relation("UnitOutbox",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
   id                      String                        @id @default(uuid()) @db.Uuid
   scope                   CommunicationScope            @default(GLOBAL)
   event                   String
@@ -2209,6 +2212,7 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ operationalOutbox GlobalCommunicationOutbox[] @relation("UnitOutbox")
  aiToolAudits AiToolAudit[] @relation("UnitAiToolAudit")
  services UnitService[]
  professionals UnitProfessional[]
