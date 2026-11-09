@@ -1,3 +1,4 @@
+import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
@@ -228,6 +229,11 @@ describe('Evolution full HTTP contract: React → Kalend → TLS Evolution simul
     );
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     bridge.port = (server.address() as any).port;
+    Object.assign(f.db,{membership:{findFirst:vi.fn(async({where})=>{
+      const owners=new Map([['owner-a',companyA],['owner-b',companyB]]);
+      return owners.get(where.userId)===where.companyId && where.role.in.includes('OWNER')
+        ? {role:'OWNER',unitAccessMode:'ALL'} : null;
+    })}});
     const module = await Test.createTestingModule({
       controllers: [
         GlobalEvolutionController,
@@ -338,13 +344,13 @@ describe('Evolution full HTTP contract: React → Kalend → TLS Evolution simul
       .get(path)
       .set('Cookie', `__Host-kalend_access=${user}`);
   const globalPath = '/communication/evolution';
-  it('binds only AdminGuard to GLOBAL and only TenantGuard to COMPANY', () => {
+  it('binds only AdminGuard to GLOBAL and TenantGuard plus company-wide settings rights to COMPANY', () => {
     expect(
       Reflect.getMetadata(GUARDS_METADATA, GlobalEvolutionController),
     ).toEqual([AdminGuard]);
     expect(
       Reflect.getMetadata(GUARDS_METADATA, CompanyEvolutionController),
-    ).toEqual([TenantGuard]);
+    ).toEqual([TenantGuard,CompanySettingsGuard]);
   });
   it('GET GLOBAL in DEV authenticates Super Admin without a company or tenant authorization', async () => {
     vi.stubEnv('EVOLUTION_WEBHOOK_BASE_URL', 'https://api-dev.kalend.tech');

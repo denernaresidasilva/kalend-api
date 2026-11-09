@@ -1,3 +1,4 @@
+import {PrismaService} from '../prisma/prisma.service.js';
 import { Test } from '@nestjs/testing';
 import {
   ForbiddenException,
@@ -43,6 +44,9 @@ describe('Evolution HTTP tenant boundary with real guards', () => {
       controllers: [CompanyEvolutionController, EvolutionWebhookController],
       providers: [
         TenantGuard,
+        {provide:PrismaService,useValue:{membership:{findFirst:vi.fn(async({where})=>
+          authenticated && where.companyId==='company-a' && where.userId==='user-a' && where.role.in.includes(role)
+          ? {role,unitAccessMode:'ALL'} : null)}}},
         AuthConfig,
         {
           provide: AuthService,

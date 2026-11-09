@@ -319,6 +319,12 @@ describe('SMTP HTTP guards, tenant session and shared database rate limits', () 
         };
       }),
     };
+    Object.assign(data.db,{membership:{findFirst:vi.fn(async({where})=>{
+      const expectedCompany=where.userId.endsWith('-b')?'company-b':'company-a';
+      const role=where.userId.split('-')[0].toUpperCase();
+      return where.companyId===expectedCompany && where.role.in.includes(role)
+        ? {role,unitAccessMode:'ALL'} : null;
+    })}});
     const config = {
       origins: () => ['https://web.test'],
       key: () => Buffer.alloc(32, 1),
