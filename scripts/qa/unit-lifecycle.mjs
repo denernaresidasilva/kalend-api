@@ -1,9 +1,14 @@
 import {qaBrowserState} from './browser-auth.mjs';
 import {readFileSync,writeFileSync} from 'node:fs';
-import {randomUUID} from 'node:crypto';
+import {randomInt,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {isolatedQa} from '../../dist/common/qa-isolation.js';
 const {chromium,expect}=createRequire(new URL('../../../kalend-web/package.json',import.meta.url))('@playwright/test');
+function expectResponse(page, predicate) {
+ const response = page.waitForResponse(predicate);
+ response.catch(() => {});
+ return response;
+}
 export async function runUnitLifecycleSmoke(root){
  const runtime=JSON.parse(readFileSync(root+'/runtime.private.json')),identity=JSON.parse(readFileSync(root+'/identities.private.json'));
  if(!isolatedQa(runtime)||[identity.web,identity.api].some(v=>new URL(v).hostname!=='localhost'))throw Error('LOCAL_ISOLATED_QA_REQUIRED');
@@ -22,11 +27,11 @@ export async function runUnitLifecycleSmoke(root){
   await page.getByLabel('Nome da nova unidade',{exact:true}).fill(name);await page.getByLabel('Código da nova unidade',{exact:true}).fill('operation-qa-'+randomUUID().slice(0,8));
   await page.getByRole('button',{name:'Cadastrar unidade em preparação',exact:true}).click();await expect(page.getByRole('heading',{name,exact:true})).toBeVisible();
   const article=page.locator('article').filter({has:page.getByRole('heading',{name,exact:true})});
-  async function changeState(verb){await article.getByText(verb+' operação de '+name,{exact:true}).click();const form=article.locator('form').filter({has:page.getByRole('button',{name:verb+' unidade '+name,exact:true,includeHidden:true})});await form.getByLabel('Motivo da alteração',{exact:true}).fill('Conferência da operação fictícia QA');await form.getByRole('checkbox').check();const response=page.waitForResponse(r=>r.url().endsWith('/state')&&r.request().method()==='POST');await form.getByRole('button',{name:verb+' unidade '+name,exact:true}).click();if((await response).status()!==201)throw Error('LIFECYCLE_REAL_STATE_FORM_FAILED');}
+  async function changeState(verb){await article.getByText(verb+' operação de '+name,{exact:true}).click();const form=article.locator('form').filter({has:page.getByRole('button',{name:verb+' unidade '+name,exact:true,includeHidden:true})});await form.getByLabel('Motivo da alteração',{exact:true}).fill('Conferência da operação fictícia QA');await form.getByRole('checkbox').check();const response=expectResponse(page,r=>r.url().endsWith('/state')&&r.request().method()==='POST');await form.getByRole('button',{name:verb+' unidade '+name,exact:true}).click();if((await response).status()!==201)throw Error('LIFECYCLE_REAL_STATE_FORM_FAILED');}
   await changeState('Ativar');
   const active=(await call('GET','/units')).units.find(u=>u.name===name);if(!active?.active||!active.activatedAt)throw Error('LIFECYCLE_ACTIVATION_NOT_PERSISTED');
   results.push({case:'OWNER_REAL_ACTIVATION_FORM_AFTER_LOCAL_PROCESS_ATTESTATION',status:'PASS'});
-  async function switchUnit(id){await page.goto(identity.web+'/painel/proprietario');const region=page.getByRole('region',{name:'Unidade de trabalho',exact:true});await region.locator('summary').click();await region.getByLabel('Unidade autorizada',{exact:true}).selectOption(id);const selected=page.waitForResponse(r=>r.url()===identity.api+'/auth/unit'&&r.request().method()==='POST');await region.getByRole('button',{name:'Usar unidade',exact:true}).click();if((await selected).status()!==200)throw Error('LIFECYCLE_REAL_UNIT_SELECTION_FAILED');await expect.poll(async()=>(await call('GET','/auth/me')).selectedUnitId).toBe(id===main.id?null:id);}
+  async function switchUnit(id){await page.goto(identity.web+'/painel/proprietario');const region=page.getByRole('region',{name:'Unidade de trabalho',exact:true});await region.locator('summary').click();await region.getByLabel('Unidade autorizada',{exact:true}).selectOption(id);const selected=expectResponse(page,r=>r.url()===identity.api+'/auth/unit'&&r.request().method()==='POST');await region.getByRole('button',{name:'Usar unidade',exact:true}).click();if((await selected).status()!==200)throw Error('LIFECYCLE_REAL_UNIT_SELECTION_FAILED');await expect.poll(async()=>(await call('GET','/auth/me')).selectedUnitId).toBe(id===main.id?null:id);}
   await switchUnit(active.id);
   await call('GET','/operations/inventory',undefined,'main',409);
 
@@ -49,7 +54,7 @@ export async function runUnitLifecycleSmoke(root){
   await page.goto(identity.web+'/conta/configuracoes/recursos');
   await page.getByText('Novo recurso',{exact:true}).click();
   await page.getByLabel('Nome do recurso',{exact:true}).fill(roomName);
-  const created = page.waitForResponse(r=>r.url()===identity.api+'/resources'&&r.request().method()==='POST');
+  const created = expectResponse(page,r=>r.url()===identity.api+'/resources'&&r.request().method()==='POST');
   await page.getByRole('button',{name:'Cadastrar recurso',exact:true}).click();
   if((await created).status()!==201)throw Error('LIFECYCLE_BRANCH_RESOURCE_FORM_FAILED');
   await expect(page.getByRole('heading',{name:roomName,exact:true})).toBeVisible();
@@ -74,16 +79,159 @@ export async function runUnitLifecycleSmoke(root){
   await blockRegion.getByLabel('Fim do bloqueio',{exact:true}).fill(blockDay+'T14:00');
   await blockRegion.getByLabel('Motivo do bloqueio',{exact:true}).fill(blockReason);
   const schedulePath='/booking/professionals/'+professional.id+'/schedule-blocks';
-  const submitted=page.waitForResponse(r=>r.url()===identity.api+schedulePath&&r.request().method()==='POST');
+  const submitted=expectResponse(page,r=>r.url()===identity.api+schedulePath&&r.request().method()==='POST');
   await blockRegion.getByRole('button',{name:'Bloquear agenda',exact:true}).click();
   if((await submitted).status()!==201)throw Error('LIFECYCLE_SCHEDULE_BLOCK_CREATE_FAILED');
   const blockRow=blockRegion.getByRole('listitem').filter({hasText:blockReason});
   await expect(blockRow).toBeVisible();
-  const cancelled=page.waitForResponse(r=>r.url().startsWith(identity.api+schedulePath+'/')&&r.url().endsWith('/cancel')&&r.request().method()==='POST');
+  const cancelled=expectResponse(page,r=>r.url().startsWith(identity.api+schedulePath+'/')&&r.url().endsWith('/cancel')&&r.request().method()==='POST');
   await blockRow.getByRole('button',{name:'Cancelar bloqueio',exact:true}).click();
   if((await cancelled).status()!==201)throw Error('LIFECYCLE_SCHEDULE_BLOCK_CANCEL_FAILED');
   await expect(blockRow).toHaveCount(0);
   results.push({case:'REAL_SCHEDULE_BLOCK_CREATE_AND_CANCEL_FORM',status:'PASS'});
+
+  const company=identity.companies.find(item=>item.label==='A');
+  const catalog=await call('GET','/public/booking/'+company.slug+'/catalog');
+  const bookableService=catalog.services.find(service=>service.professionals.length);
+  const clientAccount=identity.accounts.find(item=>item.label==='A_CLIENT');
+  const customer=(await call('GET','/booking/customers')).find(item=>item.userId===clientAccount?.userId);
+  if(!bookableService||!customer)throw Error('LIFECYCLE_INTERNAL_BOOKING_FIXTURE_REQUIRED');
+  const date=new Date(Date.now()+6*86400000).toISOString().slice(0,10);
+  const availability=await call('GET','/public/booking/'+company.slug+'/availability?'+new URLSearchParams({serviceId:bookableService.id,date}));
+  const bookablePro=availability.professionals.find(item=>item.slots.length);
+  if(!bookablePro)throw Error('LIFECYCLE_BOOKABLE_SLOT_REQUIRED');
+  const localParts=new Intl.DateTimeFormat('en-CA',{
+   timeZone:catalog.timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
+  }).formatToParts(new Date(bookablePro.slots[0]));
+  const parts=Object.fromEntries(localParts.map(item=>[item.type,item.value]));
+  const localStart=parts.year+'-'+parts.month+'-'+parts.day+'T'+parts.hour+':'+parts.minute;
+  await page.getByText('Registrar agendamento',{exact:true}).click();
+  await page.getByLabel('Cliente cadastrado',{exact:true}).selectOption(customer.id);
+  await page.getByLabel('Serviço do agendamento',{exact:true}).selectOption(bookableService.id);
+  await page.getByLabel('Profissional do agendamento',{exact:true}).selectOption(bookablePro.id);
+  await page.getByLabel('Início do agendamento',{exact:true}).fill(localStart);
+  const bookingForm = page.locator('form').filter({has:page.getByRole('button',{name:'Confirmar agendamento interno',exact:true})});
+  await bookingForm.getByRole('checkbox').check();
+  const confirmed=expectResponse(page,r=>r.url()===identity.api+'/booking/requests/internal'&&r.request().method()==='POST');
+  await bookingForm.getByRole('button',{name:'Confirmar agendamento interno',exact:true}).click();
+  const confirmedResponse=await confirmed;
+  if(confirmedResponse.status()!==201)throw Error('LIFECYCLE_INTERNAL_BOOKING_FORM_FAILED_'+confirmedResponse.status());
+  const booking=await confirmedResponse.json();
+  await expect(page.getByText('Agendamento confirmado.',{exact:true})).toBeVisible();
+  const agenda=await call('GET','/booking/agenda?date='+date);
+  if(booking.status!=='CONFIRMED'||!agenda.items.some(item=>item.request.id===booking.id))throw Error('LIFECYCLE_INTERNAL_BOOKING_MISSING_FROM_AGENDA');
+  results.push({case:'STAFF_BOOKING_FORM_CONFIRMS_AND_APPEARS_IN_AGENDA',status:'PASS'});
+
+  await page.goto(identity.web+'/conta/clientes');
+  await page.getByLabel('Nome, e-mail ou telefone',{exact:true}).fill(customer.email??customer.name);
+  await page.getByRole('button',{name:'Buscar clientes',exact:true}).click();
+  const customerCard=page.locator('article').filter({has:page.getByRole('heading',{name:customer.name,exact:true})});
+  await customerCard.getByRole('button',{name:'Editar cadastro de '+customer.name,exact:true}).click();
+  const updatedName='Cliente fictício atualizado QA '+randomUUID().slice(0,6);
+  await customerCard.getByLabel('Nome do cliente',{exact:true}).fill(updatedName);
+  const edited=expectResponse(page,r=>r.url()===identity.api+'/booking/customers/'+customer.id&&r.request().method()==='PATCH');
+  await customerCard.getByRole('button',{name:'Salvar cadastro',exact:true}).click();
+  if((await edited).status()!==200)throw Error('LIFECYCLE_CRM_EDIT_FORM_FAILED');
+  await expect(page.getByRole('heading',{name:updatedName,exact:true})).toBeVisible();
+  const downloadPromise=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Exportar resultados em CSV',exact:true}).click();
+  const download=await downloadPromise;
+  if(download.suggestedFilename()!=='kalend-clientes.csv'||!readFileSync(await download.path(),'utf8').includes(updatedName))throw Error('LIFECYCLE_CRM_EXPORT_FILE_INVALID');
+  results.push({case:'CRM_SEARCH_AUDITED_CONTACT_EDIT_AND_CSV_EXPORT',status:'PASS'});
+
+  const couponCode='QA'+randomUUID().replaceAll('-','').slice(0,10).toUpperCase();
+  await call('POST','/operations/coupons',{code:couponCode,percentBps:1000,maxUses:1,publicBooking:true});
+  const couponDate=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+  const couponAvailability=await call('GET','/public/booking/'+company.slug+'/availability?'+new URLSearchParams({serviceId:bookableService.id,date:couponDate}));
+  const couponPro=couponAvailability.professionals.find(item=>item.slots.length);
+  if(!couponPro)throw Error('LIFECYCLE_COUPON_SLOT_REQUIRED');
+  const checkout=new URL('/agendar/'+company.slug,identity.web);
+  checkout.search=new URLSearchParams({serviceId:bookableService.id,professionalId:couponPro.id,startsAt:couponPro.slots[0]}).toString();
+  await page.goto(checkout.toString());
+  await page.getByRole('button',{name:'Solicitar agendamento',exact:true}).click();
+  await page.getByLabel('Cupom de desconto',{exact:true}).fill(couponCode);
+  const quoteResponse=expectResponse(page,r=>r.url().endsWith('/coupon-quote')&&r.request().method()==='POST');
+  await page.getByRole('button',{name:'Calcular desconto',exact:true}).click();
+  const quote=await quoteResponse;
+  if(quote.status()!==201)throw Error('LIFECYCLE_COUPON_QUOTE_FORM_FAILED_'+quote.status());
+  const quoted=await quote.json();
+  await expect(page.getByText(/^Desconto do cupom:/)).toBeVisible();
+  await page.getByLabel('Nome completo',{exact:true}).fill('Cliente fictício cupom QA');
+  await page.getByLabel('E-mail',{exact:true}).fill('qa-coupon+'+randomUUID()+'@qa.invalid');
+  await page.getByLabel('WhatsApp',{exact:true}).fill('+55119'+String(randomInt(10000000,99999999)));
+  await page.locator('input[name=terms]').check();
+  const submittedCoupon=expectResponse(page,r=>r.url().endsWith('/requests')&&r.request().method()==='POST');
+  await page.getByRole('button',{name:'Enviar solicitação',exact:true}).click();
+  const requestWithCoupon=await submittedCoupon;
+  if(requestWithCoupon.status()!==201)throw Error('LIFECYCLE_COUPON_BOOKING_FORM_FAILED_'+requestWithCoupon.status());
+  const discountedBooking=await requestWithCoupon.json();
+  await expect(page.getByRole('heading',{name:'Solicitação enviada com sucesso!',exact:true})).toBeVisible();
+  await expect(page.getByText(/^Desconto aplicado:/)).toBeVisible();
+  await call('POST','/booking/requests/'+discountedBooking.id+'/accept',{});
+  const discountedSale=await call('POST','/operations/sales',{bookingRequestId:discountedBooking.id,idempotencyKey:randomUUID()});
+  if(discountedSale.totalCents!==quoted.totalCents||discountedBooking.couponDiscountCents!==quoted.discountCents)throw Error('LIFECYCLE_COUPON_PRICE_NOT_PRESERVED');
+  results.push({case:'PUBLIC_COUPON_QUOTE_REQUEST_AND_POS_KEEP_THE_SAME_PRICE',status:'PASS'});
+
+  const rewardSale=await call('POST','/operations/sales',{customerId:customer.id,idempotencyKey:randomUUID()});
+  await call('POST','/operations/sales/'+rewardSale.id+'/lines',{serviceId:bookableService.id,professionalId:bookablePro.id});
+  const rewardBoard=await call('GET','/operations/board');
+  if(!rewardBoard.cash)await call('POST','/operations/cash/open',{openingCents:0});
+  const fundedSale=rewardBoard.sales.find(row=>row.id===rewardSale.id);
+  const fundedLine=fundedSale?.lines[0];
+  if(!fundedLine)throw Error('LIFECYCLE_LOYALTY_SERVICE_LINE_REQUIRED');
+  await call('POST','/operations/lines/'+fundedLine.id+'/start',{});
+  await call('POST','/operations/lines/'+fundedLine.id+'/complete',{});
+  await call('POST','/operations/sales/'+rewardSale.id+'/payments',{
+   idempotencyKey:randomUUID(),amountCents:fundedSale.totalCents,method:'CASH',confirmed:true,
+   reference:'Recebimento fictício para fidelidade QA',
+  });
+  await call('POST','/operations/sales/'+rewardSale.id+'/finalize',{});
+  await page.goto(identity.web+'/painel/proprietario');
+  const rewardName='Recompensa fictícia QA '+randomUUID().slice(0,6);
+  await page.getByText('Gerenciar recompensas',{exact:true}).click();
+  await page.getByLabel('Nome da recompensa',{exact:true}).fill(rewardName);
+  await page.getByLabel('Descrição da recompensa',{exact:true}).fill('Retirada fictícia no balcão');
+  await page.getByLabel('Pontos exigidos',{exact:true}).fill('1');
+  const rewardCreated=expectResponse(page,r=>r.url().endsWith('/loyalty/rewards')&&r.request().method()==='POST');
+  await page.getByRole('button',{name:'Cadastrar recompensa',exact:true}).click();
+  if((await rewardCreated).status()!==201)throw Error('LIFECYCLE_LOYALTY_REWARD_FORM_FAILED');
+  const clientState=qaBrowserState(root,'A_CLIENT');
+  if(!clientState)throw Error('LIFECYCLE_CLIENT_WEB_SESSION_REQUIRED');
+  const clientContext=await browser.newContext({storageState:clientState,ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+  try {
+   await clientContext.tracing.start({screenshots:true,snapshots:true,sources:true});
+   await clientContext.route('**/*',r=>[identity.web,identity.api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
+   const clientPage=await clientContext.newPage();
+   await clientPage.addLocatorHandler(clientPage.locator('.k-push-prompt'),()=>clientPage.locator('.k-push-prompt').getByRole('button',{name:'Agora não',exact:true}).click());
+   await clientPage.goto(identity.web+'/painel/cliente');
+   const wallet=await clientContext.request.get(identity.api+'/operations/loyalty/card',{headers:{'X-Kalend-Unit':'main'}});
+   const earned=wallet.ok()?(await wallet.json()).points:null;
+   if(!Number.isSafeInteger(earned)||earned<1)throw Error('LIFECYCLE_CLIENT_MUST_EARN_REAL_LOYALTY_POINTS');
+   const redeemButton=clientPage.getByRole('button',{name:'Resgatar '+rewardName,exact:true});
+   await expect(redeemButton).toBeEnabled();
+   const [redeem]=await Promise.all([
+    expectResponse(clientPage,r=>r.url().endsWith('/loyalty/rewards/redeem')&&r.request().method()==='POST'),
+    redeemButton.click(),
+   ]);
+   if(redeem.status()!==201)throw Error('LIFECYCLE_LOYALTY_REDEMPTION_FAILED');
+   const pickup=await clientPage.getByLabel('Código de retirada',{exact:true}).inputValue();
+   await page.getByText('Entregar recompensa',{exact:true}).click();
+   const deliveryForm=page.locator('form').filter({has:page.getByRole('button',{name:'Registrar entrega',exact:true})});
+   await deliveryForm.getByLabel('Código de retirada',{exact:true}).fill(pickup);
+   await deliveryForm.getByRole('checkbox').check();
+   const [delivered]=await Promise.all([
+    expectResponse(page,r=>r.url().endsWith('/loyalty/rewards/fulfill')&&r.request().method()==='POST'),
+    deliveryForm.getByRole('button',{name:'Registrar entrega',exact:true}).click(),
+   ]);
+   if(delivered.status()!==201)throw Error('LIFECYCLE_LOYALTY_DELIVERY_FAILED');
+   await clientPage.reload();
+   await expect(clientPage.getByRole('region',{name:'Meus resgates',exact:true}).getByText('Entregue',{exact:true})).toBeVisible();
+   results.push({case:'LOYALTY_CATALOG_CLIENT_REDEMPTION_AND_STAFF_DELIVERY_FORM',status:'PASS'});
+  } finally {
+   await clientContext.tracing.stop({path:root+'/artifacts/unit-lifecycle-client.trace.private.zip'}).catch(()=>{});
+   await clientContext.close();
+  }
+  await page.goto(identity.web+'/painel/proprietario');
 
   const product=await call('POST','/operations/products',{name:'Material entre filiais fictício QA',priceCents:100});
   await call('POST','/operations/inventory/products/'+product.id,{stockManaged:true,minimumMilli:0,costCents:37,priceCents:100,unit:'ML',reason:'Controle físico fictício QA'});
@@ -92,7 +240,7 @@ export async function runUnitLifecycleSmoke(root){
   const transferForm=page.locator('form').filter({has:page.getByRole('button',{name:'Registrar transferência',exact:true})});
   await transferForm.getByLabel('Produto',{exact:true}).selectOption(product.id);await transferForm.getByLabel('Destino',{exact:true}).selectOption(active.id);
   await transferForm.getByLabel('Quantidade',{exact:true}).fill('1.001');await transferForm.getByLabel('Motivo',{exact:true}).fill('Conferência entre unidades fictícias QA');await transferForm.getByRole('checkbox').check();
-  const transferred=page.waitForResponse(r=>r.url()===identity.api+'/operations/inventory/transfers'&&r.request().method()==='POST');await transferForm.getByRole('button',{name:'Registrar transferência',exact:true}).click();if((await transferred).status()!==201)throw Error('LIFECYCLE_REAL_TRANSFER_FORM_FAILED');
+  const transferred=expectResponse(page,r=>r.url()===identity.api+'/operations/inventory/transfers'&&r.request().method()==='POST');await transferForm.getByRole('button',{name:'Registrar transferência',exact:true}).click();if((await transferred).status()!==201)throw Error('LIFECYCLE_REAL_TRANSFER_FORM_FAILED');
   await expect(page.getByText('Transferência registrada nas duas unidades.',{exact:true})).toBeVisible();
   const mainStock=await call('GET','/operations/inventory');if(mainStock.products.find(p=>p.id===product.id)?.stockMilli!==1999)throw Error('LIFECYCLE_SOURCE_STOCK_MISMATCH');
   await switchUnit(active.id);const branchStock=await call('GET','/operations/inventory',undefined,active.id);if(branchStock.products.find(p=>p.id===product.id)?.stockMilli!==1001)throw Error('LIFECYCLE_TARGET_STOCK_MISMATCH');
