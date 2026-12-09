@@ -246,6 +246,12 @@ export class CampaignsService {
      UNION ALL
      SELECT a."campaignId",f."amountCents"::bigint,p.method='GIFT_CARD',TRUE FROM "PosRefund" f JOIN "PosReceipt" p ON p.id=f."receiptId" AND p."companyId"=f."companyId" JOIN "PosSale" s ON s.id=f."saleId" AND s."companyId"=f."companyId" JOIN "BookingAttribution" a ON a."requestId"=s."bookingRequestId" AND a."companyId"=s."companyId" WHERE f."companyId"=${actor.companyId}::uuid AND s."unitId" IS NOT DISTINCT FROM ${actor.unitId ?? null}::uuid AND a."campaignId" IN (${ids}) AND f."createdAt">=${range.start} AND f."createdAt"<${range.end}
     ) SELECT "campaignId",coalesce(sum(amount) FILTER(WHERE NOT gift AND NOT refund),0)::text AS received,coalesce(sum(amount) FILTER(WHERE NOT gift AND refund),0)::text AS refunded,coalesce(sum(amount) FILTER(WHERE gift AND NOT refund),0)::text AS "giftRedeemed",coalesce(sum(amount) FILTER(WHERE gift AND refund),0)::text AS "giftRestored" FROM facts GROUP BY "campaignId"`);
+        const unit = actor.unitId
+          ? await tx.businessUnit.findFirstOrThrow({
+              where: { id: actor.unitId, companyId: actor.companyId },
+              select: { slug: true },
+            })
+          : null;
         const origin = publicOrigin(process.env.BILLING_PUBLIC_WEB_URL);
         return {
           entitled: true,
@@ -261,6 +267,7 @@ export class CampaignsService {
               utm_source: row.utmSource,
               utm_medium: row.utmMedium,
               utm_campaign: row.utmCampaign,
+              ...(unit ? { unit: unit.slug } : {}),
             }).toString();
             return {
               ...row,

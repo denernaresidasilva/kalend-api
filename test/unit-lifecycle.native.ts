@@ -1,3 +1,5 @@
+import { CampaignsService } from '../src/campaigns/campaigns.service.js';
+import { ResourcesService } from '../src/resources/resources.service.js';
 import { AppController } from '../src/app.controller.js';
 import { assertUnitArtifactCompatibility, readUnitScopeRequirement } from '../scripts/ops/unit-scope-compatibility.mjs';
 import { PackagesService } from '../src/operations/packages.service.js';
@@ -125,17 +127,37 @@ it('executes authorized paired stock transfer between lifecycle-activated units 
  expect((await db.posProduct.findUniqueOrThrow({where:{id:product.id}})).stockMilli).toBe(3000);
  expect(await db.posReceipt.count({where:{companyId:f.company.id}})).toBe(0);
 });
-it('integrates shared professional conflict, branch attendance, manual settlement, commission, stock, loyalty and scoped followup exactly once', async () => {
+it('isolates resources and campaign metrics through shared booking, branch settlement and refund', async () => {
  await attest(); const active = await units.state(f.actor,f.draft.id,state()), branch = {...f.actor,unitId:active.id};
- await db.planFeature.createMany({data:['agenda','business_intelligence'].map(code=>({planId:f.plan.id,code,name:code,enabled:true}))});
+ await db.planFeature.createMany({data:['agenda','business_intelligence','advanced_campaigns','shared_resources'].map(code=>({planId:f.plan.id,code,name:code,enabled:true}))});
  const bookings = new BookingsService(db as never,rights), commissions = new CommissionsService(db as never,ops),
   loyalty = new LoyaltyService(db as never,ops), automations = new OperationalAutomations(db as never,ops), intelligence = new IntelligenceService(db as never,rights);
+ const campaigns = new CampaignsService(db as never, rights, ops);
+ const resources = new ResourcesService(db as never, ops, rights);
+ vi.stubEnv('BILLING_PUBLIC_WEB_URL', 'https://web.qa.invalid');
+ onTestFinished(() => vi.unstubAllEnvs());
+ const { id: campaignId } = await campaigns.create(f.actor, {
+  idempotencyKey:randomUUID(), name:'Campanha fictícia QA', utmSource:'newsletter',
+  utmMedium:'email', utmCampaign:'conferencia',
+ });
+ const campaignReport = async (actor: typeof f.actor) =>
+  (await campaigns.list(actor)).campaigns.find(row => row.id === campaignId)!;
+ const branchLink = new URL((await campaignReport(branch)).bookingUrl);
+ expect(branchLink.searchParams.get('unit')).toBe(active.slug);
+ expect(new URL((await campaignReport(f.actor)).bookingUrl).searchParams.has('unit')).toBe(false);
  const windows=Array.from({length:7},(_,weekday)=>({weekday,startMinute:0,endMinute:1440}));
  const professional=await db.professionalProfile.create({data:{companyId:f.company.id,membershipId:f.member.id,displayName:'Profissional compartilhado QA',availability:{create:windows}}});
  const service=await db.service.create({data:{companyId:f.company.id,name:'Atendimento fictício QA',priceCents:3000,durationMinutes:30,professionalLinks:{create:{professionalId:professional.id}}}});
  await units.setCatalog(f.actor,active.id,{kind:'SERVICE',recordId:service.id,enabled:true,expectedAssigned:false});
  await units.setCatalog(f.actor,active.id,{kind:'PROFESSIONAL',recordId:professional.id,enabled:true,expectedAssigned:false});
  await bookings.setAvailability(f.company.id,professional.id,{windows},active.id,branch);
+ const mainRoom = await resources.create(f.actor, {id:randomUUID(),name:'Sala principal QA',kind:'ROOM'});
+ const branchRoom = await resources.create(branch, {id:randomUUID(),name:'Sala filial QA',kind:'ROOM'});
+ await expect(resources.assign(branch,service.id,{resourceIds:[mainRoom.id]})).rejects.toThrow('Recurso ativo não encontrado');
+ await resources.assign(f.actor,service.id,{resourceIds:[mainRoom.id]});
+ await resources.assign(branch,service.id,{resourceIds:[branchRoom.id]});
+ expect((await resources.list(f.actor)).resources.map(room=>room.id)).toEqual([mainRoom.id]);
+ expect((await resources.list(branch)).resources.map(room=>room.id)).toEqual([branchRoom.id]);
  const client=await db.user.create({data:{name:'Cliente fictício QA',email:randomUUID()+'@qa.invalid',passwordHash:'unused'}});
  await db.membership.create({data:{companyId:f.company.id,userId:client.id,role:'CLIENT'}});
  const phone='+55119'+String(Math.floor(Math.random()*1e8)).padStart(8,'0');
@@ -144,7 +166,17 @@ it('integrates shared professional conflict, branch attendance, manual settlemen
  const payload=(unitSlug?:string,offset=0)=>({idempotencyKey:randomUUID(),termsAccepted:true,...(unitSlug?{unitSlug}:{}),customer:{name:client.name,email:client.email,phone},items:[{serviceId:service.id,professionalId:professional.id,startsAt:new Date(starts.getTime()+offset*60000).toISOString()}]});
  await bookings.request(f.company.slug,payload(),0,client.id);
  await expect(bookings.request(f.company.slug,payload(active.slug),0,client.id)).rejects.toThrow();
- const request=await bookings.request(f.company.slug,payload(active.slug,60),0,client.id);
+ const branchStart = new Date(starts.getTime()+60*60000);
+ await resources.block(branch,branchRoom.id,{
+  id:randomUUID(), startsAt:branchStart.toISOString(),
+  endsAt:new Date(branchStart.getTime()+30*60000).toISOString(), reason:'Manutenção fictícia QA',
+ });
+ await expect(bookings.request(f.company.slug,payload(active.slug,60),0,client.id)).rejects.toThrow();
+ await bookings.request(f.company.slug,payload(undefined,60),0,client.id);
+ const request=await bookings.request(f.company.slug,{
+  ...payload(branchLink.searchParams.get('unit')!,120),
+  attribution:{ consent:true, code:branchLink.searchParams.get('campaign')! },
+ },0,client.id);
  await expect(bookings.decide(f.company.id,request.id,'CONFIRMED',null)).rejects.toThrow();
  await bookings.decide(f.company.id,request.id,'CONFIRMED',active.id);
  await expect(units.state(f.actor,active.id,state(false,true,active.activatedAt!.toISOString()))).rejects.toThrow('Resolva');
@@ -171,6 +203,13 @@ it('integrates shared professional conflict, branch attendance, manual settlemen
  const refund={idempotencyKey:randomUUID(),amountCents:1500,reason:'Estorno manual fictício QA',confirmed:true};
  await ops.refund(branch,receipt.id,refund);await ops.refund(branch,receipt.id,refund);
  expect(await db.posRefund.count({where:{companyId:f.company.id}})).toBe(1);
+ expect(await campaignReport(branch)).toMatchObject({
+  requests:1, confirmed:1, completed:1, manualReceivedCents:3000,
+  manualRefundedCents:1500, netManualCents:1500,
+ });
+ expect(await campaignReport(f.actor)).toMatchObject({
+  requests:0, manualReceivedCents:0, manualRefundedCents:0, netManualCents:0,
+ });
  expect((await inventory.dashboard(branch)).products.find(row=>row.id===material.id)?.stockMilli).toBe(750);
  expect((await commissions.list(branch)).commissions[0].amountCents).toBe(150);
  expect((await db.posLoyaltyEntry.aggregate({where:{companyId:f.company.id,saleId:sale.id},_sum:{delta:true}}))._sum.delta).toBe(1);
