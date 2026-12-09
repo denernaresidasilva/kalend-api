@@ -246,6 +246,26 @@ export class LoyaltyController {
   ) {
     return this.service.configure(operator(r), b);
   }
+  @Post('rewards')
+  @TenantRoles('OWNER', 'ADMIN')
+  createReward(@Req() r: AuthRequest, @Body() body: unknown) {
+    return this.service.createReward(operator(r), body);
+  }
+  @Post('rewards/:id/state')
+  @TenantRoles('OWNER', 'ADMIN')
+  rewardState(@Req() r: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
+    return this.service.rewardState(operator(r), id, body);
+  }
+  @Post('rewards/redeem')
+  @TenantRoles('CLIENT', 'OWNER', 'ADMIN', 'PROFESSIONAL', 'RECEPTIONIST')
+  redeem(@Req() r: AuthRequest, @Body() body: unknown) {
+    return this.service.redeem(operator(r), body);
+  }
+  @Post('rewards/fulfill')
+  @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
+  fulfill(@Req() r: AuthRequest, @Body() body: unknown) {
+    return this.service.fulfill(operator(r), body);
+  }
   @Get('card')
   @TenantRoles('CLIENT', 'OWNER', 'ADMIN', 'PROFESSIONAL', 'RECEPTIONIST')
   card(@Req() r: AuthRequest) {
