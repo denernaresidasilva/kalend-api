@@ -278,3 +278,36 @@ it('rejects idempotency key reuse with changed customer, consent or service inte
   await expect(bookings.request(a.slug, { ...input, items: [{ ...input.items[0], startsAt: new Date(startsAt.getTime()+60000).toISOString() }] })).rejects.toThrow('dados diferentes');
   expect(await db.bookingRequest.count({ where: { companyId: a.id } })).toBe(1);
 });
+
+it('isolates CRM search and audited edits while expiring old access links and consent', async () => {
+  const { customer, booking, body } = await activationFixture();
+  const owner = { companyId:a.id, userId:a.members[0].userId, membershipId:a.members[0].id, role:'OWNER' };
+  const foreign = { companyId:b.id, userId:b.members[0].userId, membershipId:b.members[0].id, role:'OWNER' };
+  const search = { search: 'QA Customer' };
+  expect((await clients.directory(owner, search)).customers.map(row => row.id)).toEqual([customer.id]);
+  expect((await clients.directory(foreign, search)).customers).toHaveLength(0);
+  await expect(clients.directory(foreign, {...search,cursor:customer.id})).rejects.toThrow('Cursor inválido');
+  await db.posMessageConsent.create({data:{
+    companyId:a.id, customerId:customer.id, actorId:owner.userId, email:true, whatsapp:true,
+    marketing:true, emailSnapshot:customer.email, phoneSnapshot:customer.phone,
+  }});
+  const input = {name:'Cliente atualizado QA',email:randomUUID()+'@qa.invalid',phone:'+5511987654321',expectedUpdatedAt:customer.updatedAt.toISOString()};
+  await expect(clients.updateContact(foreign,customer.id,input)).rejects.toThrow('Cliente não encontrado');
+  const selected = await db.membership.create({data:{companyId:a.id,userId:foreign.userId,role:'ADMIN',unitAccessMode:'SELECTED'}});
+  const main = await db.businessUnit.findFirstOrThrow({where:{companyId:a.id,isDefault:true}});
+  await db.membershipUnitAccess.create({data:{companyId:a.id,membershipId:selected.id,unitId:main.id}});
+  const limited = {companyId:a.id,userId:foreign.userId,membershipId:selected.id,role:'ADMIN'};
+  expect((await clients.directory(limited, search)).canEdit).toBe(false);
+  await expect(clients.updateContact(limited,customer.id,input)).rejects.toThrow('gestão de todas as unidades');
+
+  await clients.updateContact(owner,customer.id,input);
+  await expect(clients.updateContact(owner,customer.id,input)).rejects.toThrow('O cadastro mudou');
+  await expect(clients.activate(body)).rejects.toThrow('Não foi possível ativar');
+  const consent = await db.posMessageConsent.findFirstOrThrow({where:{companyId:a.id,customerId:customer.id}});
+  expect(consent).toMatchObject({email:false,whatsapp:false,marketing:true,emailSnapshot:null,phoneSnapshot:null});
+  expect((await db.bookingRequest.findUniqueOrThrow({where:{id:booking.id}})).customerId).toBe(customer.id);
+  const audits = await db.administrativeAudit.findMany({where:{companyId:a.id,entityId:customer.id,action:'CUSTOMER_CONTACT_UPDATED'}});
+  expect(audits).toHaveLength(1);
+  expect(audits[0].detail).toEqual({nameChanged:true,emailChanged:true,phoneChanged:true});
+  expect((await clients.directory(owner,{search:'98765-4321'})).customers[0].id).toBe(customer.id);
+});

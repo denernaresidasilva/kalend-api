@@ -1,11 +1,18 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EntitlementsService } from '../billing/entitlements.service.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
-import { object, string } from '../common/validation.js';
+import type { Prisma } from '@prisma/client';
+import { hasControlCharacters } from '../common/control-text.js';
+import { administrativeAudit } from '../common/administrative-audit.js';
+import type { Operator } from '../operations/operations.service.js';
+import { assertUnitAccess } from '../units/unit-domain.js';
+import { normalizePhone } from './bookings.service.js';
+import { object, string, uuid } from '../common/validation.js';
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+const directoryFields = { id:true, name:true, email:true, phone:true, userId:true, updatedAt:true } as const;
 const invalid = () => new BadRequestException('Não foi possível ativar o acesso. Confira o convite, o e-mail e a senha.');
 
 @Injectable()
@@ -73,6 +80,89 @@ export class CustomerAccessService {
   async customers(companyId: string) {
     return this.db.customerProfile.findMany({ where: { companyId }, select: { id: true, name: true, email: true, phone: true, userId: true }, orderBy: { createdAt: 'desc' }, take: 100 });
   }
+  private async directoryMember(tx: Prisma.TransactionClient, actor: Operator) {
+    const member = await tx.membership.findFirst({
+      where: {
+        id: actor.membershipId, companyId: actor.companyId, userId: actor.userId, role: actor.role as never,
+        isActive: true, user: { isActive: true }, company: { isActive: true, administrativeStatus: 'ACTIVE' },
+      },
+    });
+    if (!member || !['OWNER', 'ADMIN', 'RECEPTIONIST'].includes(member.role)) throw new ForbiddenException();
+    await assertUnitAccess(tx, actor, member);
+    await this.entitlements.current(actor.companyId, tx);
+    return member.role === 'OWNER' || (member.role === 'ADMIN' && member.unitAccessMode === 'ALL');
+  }
+
+  async directory(actor: Operator, input: unknown) {
+    const body = object(input, ['search', 'cursor']);
+    const search = body.search === '' || body.search === undefined ? '' : string(body.search, 'busca', 120);
+    const digits = search.replace(/\D/g, '');
+    const cursor = body.cursor === undefined ? null : uuid(body.cursor);
+    const { companyId } = actor;
+    return this.db.$transaction(async tx => {
+      const canEdit = await this.directoryMember(tx, actor);
+      if (cursor && !await tx.customerProfile.findFirst({ where: { companyId, id: cursor }, select: { id: true } }))
+        throw new BadRequestException('Cursor inválido.');
+      const rows = await tx.customerProfile.findMany({
+        where: {
+          companyId,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+          ...(search ? { OR: [
+            { name: { contains: search, mode: 'insensitive' } },
+            { email: { contains: search, mode: 'insensitive' } },
+            ...(digits.length >= 4 ? [{ phone: { contains: digits } }] : []),
+          ] } : {}),
+        },
+        select: directoryFields, orderBy: { id: 'asc' }, take: 31,
+      });
+      return { customers: rows.slice(0, 30), nextCursor: rows.length > 30 ? rows[29].id : null, canEdit };
+    }, { isolationLevel: 'RepeatableRead' });
+  }
+
+  async updateContact(actor: Operator, id: string, input: unknown) {
+    const body = object(input, ['name', 'email', 'phone', 'expectedUpdatedAt']);
+    const name = string(body.name, 'nome', 160);
+    const email = body.email === null ? null : string(body.email, 'e-mail', 254).toLowerCase();
+    const phone = body.phone === null ? null : normalizePhone(string(body.phone, 'telefone', 32));
+    const expectedUpdatedAt = string(body.expectedUpdatedAt, 'versão', 24);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('E-mail inválido.');
+    if (hasControlCharacters(name)) throw new BadRequestException('Nome inválido.');
+    const { companyId } = actor;
+    return withBillingConflictRetry(() => this.db.$transaction(async tx => {
+      if (!await this.directoryMember(tx, actor)) throw new ForbiddenException('A edição exige gestão de todas as unidades.');
+      const customer = await tx.customerProfile.findFirst({ where: { companyId, id }, select: directoryFields });
+      if (!customer) throw new NotFoundException('Cliente não encontrado.');
+      if (customer.updatedAt.toISOString() !== expectedUpdatedAt)
+        throw new ConflictException('O cadastro mudou. Consulte a versão atual antes de editar.');
+      const emailChanged = customer.email !== email;
+      const phoneChanged = customer.phone !== phone;
+      if (customer.userId && emailChanged) throw new ConflictException('O e-mail de um cliente com acesso ativado depende da conta do cliente.');
+      if (!emailChanged && !phoneChanged && customer.name === name) return customer;
+      const contacts = [...(emailChanged && email ? [{ email }] : []), ...(phoneChanged && phone ? [{ phone }] : [])];
+      if (contacts.length && await tx.customerProfile.findFirst({
+        where: { companyId, id: { not: id }, OR: contacts }, select: { id: true },
+      })) throw new ConflictException('Já existe outro cliente com o e-mail ou telefone informado.');
+      const updated = await tx.customerProfile.update({
+        where: { id_companyId: { id, companyId } }, data: { name, email, phone }, select: directoryFields,
+      });
+      if (emailChanged) await tx.customerActivation.updateMany({
+        where: { companyId, customerId: id, usedAt: null, expiresAt: { gt: new Date() } },
+        data: { expiresAt: new Date() },
+      });
+      if (emailChanged || phoneChanged) await tx.posMessageConsent.updateMany({
+        where: { companyId, customerId: id },
+        data: {
+          ...(emailChanged ? { email: false, emailSnapshot: null } : {}),
+          ...(phoneChanged ? { whatsapp: false, phoneSnapshot: null } : {}),
+        },
+      });
+      await administrativeAudit(tx, actor.userId, 'CUSTOMER_PROFILE', id, 'CUSTOMER_CONTACT_UPDATED', {
+        nameChanged: customer.name !== name, emailChanged, phoneChanged,
+      }, companyId);
+      return updated;
+    }, { isolationLevel: 'Serializable' }));
+  }
+
   async mine(companyId: string, userId: string) {
     const company = await this.db.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
     const requests = await this.db.bookingRequest.findMany({ where: { companyId, customer: { userId } }, select: { id: true, status: true, createdAt: true, items: { select: { id: true, serviceName: true, priceCents: true, startsAt: true, endsAt: true, professional: { select: { displayName: true } } }, orderBy: { startsAt: 'asc' } } }, orderBy: { createdAt: 'desc' }, take: 100 });

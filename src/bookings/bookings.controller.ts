@@ -99,6 +99,19 @@ export class TenantBookingsController {
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
   customersList(@Req() req: AuthRequest) { return this.customers.customers(req.tenant!.companyId); }
 
+  @Post('customers/directory')
+  @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
+  customerDirectory(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.customers.directory(operator(req), body);
+  }
+
+  @Patch('customers/:id')
+  @UseGuards(CompanySettingsGuard)
+  @TenantRoles('OWNER', 'ADMIN')
+  updateCustomer(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
+    return this.customers.updateContact(operator(req), id, body);
+  }
+
   @Post('customers/:id/invitation')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
   invite(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string) { return this.customers.issue(req.tenant!.companyId, id, req.auth.user.id); }
