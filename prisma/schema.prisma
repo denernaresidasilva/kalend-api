@@ -1415,6 +1415,7 @@ model PosLoyaltyReward {
  name String
  description String
  points Int
+ maxRedemptions Int
  active Boolean @default(true)
  createdAt DateTime @default(now())
  redemptions PosLoyaltyRedemption[]
@@ -1436,6 +1437,7 @@ model PosLoyaltyRedemption {
  @@unique([id,companyId])
  @@unique([companyId,idempotencyKey])
  @@index([companyId,cardId,createdAt], map: "PosLoyaltyRedemption_card_idx")
+ @@index([companyId,rewardId], map: "PosLoyaltyRedemption_reward_idx")
 }
 model PosLoyaltyRewardDelivery {
  redemptionId String @id @db.Uuid

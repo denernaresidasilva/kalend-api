@@ -71,7 +71,7 @@ export async function runUnitLifecycleSmoke(root){
   await page.getByText('Gerenciar serviços e profissionais',{exact:true}).click();
   const professionalSummary=page.getByText(professional.displayName+' · Ativo',{exact:true});
   await professionalSummary.click();
-  await page.getByText('Bloqueios de agenda',{exact:true}).click();
+  await professionalSummary.locator('..').getByText('Bloqueios de agenda',{exact:true}).click();
   const blockRegion=page.getByRole('region',{name:'Bloqueios desta unidade',exact:true});
   const blockDay=new Date(Date.now()+5*86400000).toISOString().slice(0,10);
   const blockReason='Bloqueio fictício de agenda QA';
@@ -192,6 +192,7 @@ export async function runUnitLifecycleSmoke(root){
   await page.getByLabel('Nome da recompensa',{exact:true}).fill(rewardName);
   await page.getByLabel('Descrição da recompensa',{exact:true}).fill('Retirada fictícia no balcão');
   await page.getByLabel('Pontos exigidos',{exact:true}).fill('1');
+  await page.getByLabel('Limite de resgates',{exact:true}).fill('1');
   const rewardCreated=expectResponse(page,r=>r.url().endsWith('/loyalty/rewards')&&r.request().method()==='POST');
   await page.getByRole('button',{name:'Cadastrar recompensa',exact:true}).click();
   if((await rewardCreated).status()!==201)throw Error('LIFECYCLE_LOYALTY_REWARD_FORM_FAILED');
@@ -226,6 +227,7 @@ export async function runUnitLifecycleSmoke(root){
    if(delivered.status()!==201)throw Error('LIFECYCLE_LOYALTY_DELIVERY_FAILED');
    await clientPage.reload();
    await expect(clientPage.getByRole('region',{name:'Meus resgates',exact:true}).getByText('Entregue',{exact:true})).toBeVisible();
+   await expect(clientPage.getByRole('button',{name:'Resgates esgotados',exact:true})).toBeDisabled();
    results.push({case:'LOYALTY_CATALOG_CLIENT_REDEMPTION_AND_STAFF_DELIVERY_FORM',status:'PASS'});
   } finally {
    await clientContext.tracing.stop({path:root+'/artifacts/unit-lifecycle-client.trace.private.zip'}).catch(()=>{});

@@ -4,6 +4,7 @@ CREATE TABLE "PosLoyaltyReward" (
     "name" TEXT NOT NULL,
     "description" TEXT NOT NULL,
     "points" INTEGER NOT NULL CHECK ("points" > 0),
+    "maxRedemptions" INTEGER NOT NULL CHECK ("maxRedemptions" > 0),
     "active" BOOLEAN NOT NULL DEFAULT true,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE ("id", "companyId")
@@ -24,6 +25,7 @@ CREATE TABLE "PosLoyaltyRedemption" (
     FOREIGN KEY ("cardId", "companyId") REFERENCES "PosLoyaltyCard" ("id", "companyId") ON DELETE RESTRICT ON UPDATE CASCADE,
     FOREIGN KEY ("rewardId", "companyId") REFERENCES "PosLoyaltyReward" ("id", "companyId") ON DELETE RESTRICT ON UPDATE CASCADE
 );
+CREATE INDEX "PosLoyaltyRedemption_reward_idx" ON "PosLoyaltyRedemption" ("companyId", "rewardId");
 CREATE INDEX "PosLoyaltyRedemption_card_idx" ON "PosLoyaltyRedemption" ("companyId", "cardId", "createdAt");
 CREATE TRIGGER loyalty_redemption_immutable BEFORE UPDATE OR DELETE ON "PosLoyaltyRedemption"
   FOR EACH ROW EXECUTE FUNCTION kalend_loyalty_immutable();

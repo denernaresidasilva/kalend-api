@@ -277,7 +277,7 @@ it('isolates resources and campaign metrics through shared booking, branch settl
  expect(await db.posReceipt.count({where:{companyId:f.company.id}})).toBe(1);
  const clientMember = await db.membership.findUniqueOrThrow({where:{userId_companyId:{userId:client.id,companyId:f.company.id}}});
  const clientActor = {companyId:f.company.id,userId:client.id,membershipId:clientMember.id,role:'CLIENT'};
- const reward = await loyalty.createReward(f.actor,{id:randomUUID(),name:'Cortesia fictícia QA',description:'Retirada no balcão',points:1});
+ const reward = await loyalty.createReward(f.actor,{id:randomUUID(),name:'Cortesia fictícia QA',description:'Retirada no balcão',points:1,maxRedemptions:1});
  expect((await loyalty.mine(clientActor)).points).toBe(1);
  const redemptionRequests = [randomUUID(),randomUUID()].map(idempotencyKey=>({rewardId:reward.id,expectedPoints:1,idempotencyKey}));
  const redemptionRace = await Promise.allSettled(redemptionRequests.map(input=>loyalty.redeem(clientActor,input)));
@@ -293,9 +293,11 @@ it('isolates resources and campaign metrics through shared booking, branch settl
  await expect(db.posLoyaltyRedemption.update({where:{id:redemption.id},data:{points:99}})).rejects.toThrow('ledger is immutable');
  await ops.refund(branch,receipt.id,{...refund,idempotencyKey:randomUUID()});
  const finalWallet = await loyalty.mine(clientActor);
- expect(finalWallet.points).toBe(-1);
+ expect(finalWallet).toMatchObject({points:0,pointsToOffset:1});
  expect(finalWallet.redemptions[0].delivery?.createdAt).toEqual(delivered.deliveredAt);
- await expect(loyalty.redeem(clientActor,{rewardId:reward.id,expectedPoints:1,idempotencyKey:randomUUID()})).rejects.toThrow('Saldo de pontos insuficiente');
+ await expect(loyalty.redeem(clientActor,{rewardId:reward.id,expectedPoints:1,idempotencyKey:randomUUID()})).rejects.toThrow('Limite de resgates');
+ const anotherReward = await loyalty.createReward(f.actor,{id:randomUUID(),name:'Outra cortesia fictícia QA',description:'Retirada no balcão',points:1,maxRedemptions:3});
+ await expect(loyalty.redeem(clientActor,{rewardId:anotherReward.id,expectedPoints:1,idempotencyKey:randomUUID()})).rejects.toThrow('Saldo de pontos insuficiente');
  expect(await db.posReceipt.count({where:{companyId:f.company.id}})).toBe(1);
 });
 it('keeps other-company sessions usable while branch access is revoked and restored', async () => {
