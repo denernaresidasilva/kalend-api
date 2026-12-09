@@ -124,6 +124,12 @@ export class TenantBookingsController {
     return this.service.listRequests(req.tenant!.companyId, req.tenant!.role, req.tenant!.membershipId,req.tenant!.unitId??null);
   }
 
+  @Post('requests/internal')
+  @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
+  requestInternal(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.service.requestInternal(operator(req), body);
+  }
+
   @Post('requests/:id/accept')
   @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
   accept(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string) {

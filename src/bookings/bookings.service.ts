@@ -165,24 +165,12 @@ export class BookingsService {
     };
     const existing = await this.prisma.bookingRequest.findUnique({ where: { companyId_idempotencyKey: { companyId: company.id, idempotencyKey } }, select: replaySelect });
     if (existing) return replay(existing);
-    const clientIntervals: Array<{ professionalId: string; startsAt: Date; endsAt: Date }> = [];
 
     try {
       return await this.prisma.$transaction(async (tx) => {
         await resourceLock(tx,company.id);
         if(unitId)await assertNewUnitOperation(tx,{companyId:company.id,unitId},this.entitlements);
-        const profiles: RequestedItem[] = [];
-        for (const item of requested) {
-          const service = await tx.service.findFirst({ where: { id: item.serviceId, companyId: company.id,...catalogScope(unitId), active: true, public: true, professionalLinks: { some: { professionalId: item.professionalId, professional: { active: true,...professionalUnitScope(unitId) } } } }, select: { id: true, name: true, durationMinutes: true, priceCents: true } });
-          if (!service) throw new BadRequestException('Um dos serviços ou profissionais não está disponível.');
-          if (item.startsAt <= new Date()) throw new ConflictException('Escolha um horário futuro.');
-          const end = new Date(item.startsAt.getTime() + service.durationMinutes * 60_000);
-          assertAvailability(item.startsAt, service.durationMinutes, company.timezone, await tx.professionalAvailability.findMany({ where: { companyId: company.id,unitId, professionalId: item.professionalId, active: true }, select: { weekday: true, startMinute: true, endMinute: true } }));
-          await assertNoScheduleBlock(tx, company.id, unitId, { ...item, endsAt: end });
-          profiles.push({ ...item, endsAt: end, serviceName: service.name, durationMinutes: service.durationMinutes, priceCents: service.priceCents });
-          clientIntervals.push({ professionalId: item.professionalId, startsAt: item.startsAt, endsAt: end });
-        }
-        assertItemsDoNotOverlap(clientIntervals);
+        const profiles = await this.prepareScheduledItems(tx, company, unitId, requested, true);
         let customer = email ? await tx.customerProfile.findUnique({ where: { companyId_email: { companyId: company.id, email } } }) : null;
         if (!customer) customer = await tx.customerProfile.findFirst({ where: { companyId: company.id, phone } });
         if (customer?.userId && customer.userId !== authenticatedUserId) throw new ForbiddenException({ code: 'CUSTOMER_LOGIN_REQUIRED', message: 'Entre na conta do cliente para solicitar este agendamento.' });
@@ -192,18 +180,7 @@ export class BookingsService {
           customer = await tx.customerProfile.create({ data: { companyId: company.id, name, email, phone } });
         }
         if(authenticatedUserId&&customer.userId===authenticatedUserId)for(const item of profiles){const benefit=await clientBenefits(tx,company.id,customer.id,item.startsAt);item.subscriptionDiscountCents=proportionFloor(item.priceCents,benefit.discountBps,10000);item.clientSubscriptionId=benefit.discountSubscriptionId;item.priceCents-=item.subscriptionDiscountCents;}
-        const lockKeys = [
-          ...new Set(profiles.map((item) => `${company.id}:professional:${item.professionalId}`)),
-          `${company.id}:customer:${customer.id}`,
-        ].sort();
-        for (const lockKey of lockKeys) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
-        for (const item of profiles) {
-          await assertResources(tx,company.id,item,[],unitId);
-          const conflicts = await tx.bookingRequestItem.findMany({ where: { companyId: company.id, professionalId: item.professionalId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
-          assertNoOverlap(item.startsAt, item.endsAt, conflicts);
-          const customerConflicts = await tx.bookingRequestItem.findMany({ where: { companyId: company.id, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { customerId: customer.id, OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
-          assertNoOverlap(item.startsAt, item.endsAt, customerConflicts);
-        }
+        await this.assertBookingConflicts(tx, company.id, unitId, customer.id, profiles);
         const opportunity=opportunityId?await validateWaitlistConversion(tx,company.id,customer.id,opportunityId,profiles,unitId):null;
         const consentedAt = new Date();
         const created = await tx.bookingRequest.create({ data: { companyId: company.id,unitId, customerId: customer.id, idempotencyKey, requestHash, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
@@ -225,6 +202,118 @@ export class BookingsService {
       if (isSerializationConflict(error) && retry < 2) return this.request(slug, input, retry + 1, authenticatedUserId);
       throw error;
     }
+  }
+
+  private async prepareScheduledItems(
+    tx: Prisma.TransactionClient,
+    company: { id: string; timezone: string },
+    unitId: string | null,
+    requested: Array<{ serviceId: string; professionalId: string; startsAt: Date }>,
+    publicOnly: boolean,
+  ) {
+    const profiles: RequestedItem[] = [];
+    for (const item of requested) {
+      const service = await tx.service.findFirst({ where: { id: item.serviceId, companyId: company.id,...catalogScope(unitId), active: true, ...(publicOnly ? { public: true } : {}), professionalLinks: { some: { professionalId: item.professionalId, professional: { active: true,...professionalUnitScope(unitId) } } } }, select: { id: true, name: true, durationMinutes: true, priceCents: true } });
+      if (!service) throw new BadRequestException('Um dos serviços ou profissionais não está disponível.');
+      if (item.startsAt <= new Date()) throw new ConflictException('Escolha um horário futuro.');
+      const end = new Date(item.startsAt.getTime() + service.durationMinutes * 60_000);
+      assertAvailability(item.startsAt, service.durationMinutes, company.timezone, await tx.professionalAvailability.findMany({ where: { companyId: company.id,unitId, professionalId: item.professionalId, active: true }, select: { weekday: true, startMinute: true, endMinute: true } }));
+      await assertNoScheduleBlock(tx, company.id, unitId, { ...item, endsAt: end });
+      profiles.push({ ...item, endsAt: end, serviceName: service.name, durationMinutes: service.durationMinutes, priceCents: service.priceCents });
+    }
+    assertItemsDoNotOverlap(profiles);
+    return profiles;
+  }
+
+  private async assertBookingConflicts(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    unitId: string | null,
+    customerId: string,
+    profiles: RequestedItem[],
+  ) {
+    const lockKeys = [
+      ...new Set(profiles.map((item) => `${companyId}:professional:${item.professionalId}`)),
+      `${companyId}:customer:${customerId}`,
+    ].sort();
+    for (const lockKey of lockKeys) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
+    for (const item of profiles) {
+      await assertResources(tx,companyId,item,[],unitId);
+      const conflicts = await tx.bookingRequestItem.findMany({ where: { companyId, professionalId: item.professionalId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
+      assertNoOverlap(item.startsAt, item.endsAt, conflicts);
+      const customerConflicts = await tx.bookingRequestItem.findMany({ where: { companyId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { customerId, OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
+      assertNoOverlap(item.startsAt, item.endsAt, customerConflicts);
+    }
+  }
+
+  async requestInternal(actor: Operator, input: unknown): Promise<PublicBookingRequest> {
+    const body = object(input, ['idempotencyKey', 'customerId', 'serviceId', 'professionalId', 'startsLocal', 'customerAgreed']);
+    const idempotencyKey = uuid(body.idempotencyKey);
+    const customerId = uuid(body.customerId);
+    const serviceId = uuid(body.serviceId);
+    const professionalId = uuid(body.professionalId);
+    const startsLocal = string(body.startsLocal, 'início', 16);
+    if (body.customerAgreed !== true) throw new BadRequestException('Confirme que o cliente concordou com o agendamento e foi informado sobre os termos e a privacidade.');
+    const { companyId, unitId = null } = actor;
+    const requestHash = createHash('sha256').update(JSON.stringify({
+      source: 'STAFF', companyId, unitId, actorId: actor.userId, customerId, serviceId, professionalId, startsLocal,
+    })).digest('hex');
+
+    return withBillingConflictRetry(() => this.prisma.$transaction(async tx => {
+      await resourceLock(tx, companyId);
+      const member = await tx.membership.findFirst({
+        where: {
+          id: actor.membershipId, userId: actor.userId, companyId, role: actor.role as never,
+          isActive: true, user: { isActive: true }, company: { isActive: true, administrativeStatus: 'ACTIVE' },
+        },
+      });
+      if (!member || !['OWNER', 'ADMIN', 'RECEPTIONIST'].includes(member.role)) throw new ForbiddenException();
+      await assertUnitAccess(tx, actor, member);
+      await this.entitlements.current(companyId, tx);
+      const existing = await tx.bookingRequest.findUnique({
+        where: { companyId_idempotencyKey: { companyId, idempotencyKey } },
+        select: { ...publicRequestSelect, unitId: true, requestHash: true },
+      });
+      if (existing) {
+        if (existing.unitId !== unitId || existing.requestHash !== requestHash)
+          throw new ConflictException('Chave de solicitação já utilizada com dados diferentes.');
+        const { unitId: _unit, requestHash: _hash, ...booking } = existing;
+        return booking;
+      }
+
+      await assertNewUnitOperation(tx, actor, this.entitlements);
+      const company = await tx.company.findUniqueOrThrow({ where: { id: companyId }, select: { id: true, timezone: true } });
+      const customer = await tx.customerProfile.findFirst({ where: { id: customerId, companyId }, select: { id: true, userId: true } });
+      if (!customer) throw new NotFoundException('Cliente não encontrado.');
+      const startsAt = companyLocalInstant(startsLocal, company.timezone);
+      const profiles = await this.prepareScheduledItems(tx, company, unitId, [{ serviceId, professionalId, startsAt }], false);
+      const item = profiles[0];
+      if (customer.userId) {
+        const benefit = await clientBenefits(tx, companyId, customerId, startsAt);
+        item.subscriptionDiscountCents = proportionFloor(item.priceCents, benefit.discountBps, 10000);
+        item.clientSubscriptionId = benefit.discountSubscriptionId;
+        item.priceCents -= item.subscriptionDiscountCents;
+      }
+      await this.assertBookingConflicts(tx, companyId, unitId, customerId, profiles);
+      const now = new Date();
+      const booking = await tx.bookingRequest.create({
+        data: {
+          companyId, unitId, customerId, idempotencyKey, requestHash, status: 'CONFIRMED',
+          holdExpiresAt: now, termsAcceptedAt: now, termsVersion: '2026-10-28', privacyVersion: '2026-10-28',
+          items: { create: item },
+        },
+        select: publicRequestSelect,
+      });
+      await reserveResources(tx, companyId, booking.id);
+      await administrativeAudit(tx, actor.userId, 'BOOKING_REQUEST', booking.id, 'BOOKING_STAFF_CONFIRMED', {
+        unitId, customerAgreementReportedByStaff: true,
+      }, companyId);
+      await tx.$queryRaw`SELECT pg_notify('kalend_booking_events', ${JSON.stringify({ companyId, professionalIds: [professionalId] })})::text`;
+      await queueCustomerEvent(tx, companyId, customerId, 'OP_BOOKING_CONFIRMED', booking.id, {
+        __bookingId: booking.id, servico: item.serviceName,
+      });
+      return booking;
+    }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 }));
   }
 
   async listRequests(companyId: string, role: string, membershipId: string, unitId:string|null=null) {

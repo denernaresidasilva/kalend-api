@@ -253,6 +253,28 @@ it('isolates resources and campaign metrics through shared booking, branch settl
  expect((await db.posProduct.findUniqueOrThrow({where:{id:material.id}})).stockMilli).toBe(1000);
  const report=await intelligence.consolidated(f.actor,{});expect(report.units).toHaveLength(2);expect(report.totals.netCashFlowCents).toBe(1500);expect(report.operational.total.contributionCents).toBe(1350);
  expect(await db.payment.count({where:{companyId:f.company.id}})).toBe(0);
+ const customer = await db.customerProfile.findFirstOrThrow({where:{companyId:f.company.id,userId:client.id}});
+ const tenantB = await fixture();
+ const foreignCustomer = await db.customerProfile.create({data:{companyId:tenantB.company.id,name:'Outro cliente fictício QA'}});
+ const receptionist = await db.membership.create({data:{companyId:f.company.id,userId:tenantB.user.id,role:'RECEPTIONIST'}});
+ const receptionistActor = {companyId:f.company.id,userId:tenantB.user.id,membershipId:receptionist.id,role:'RECEPTIONIST',unitId:active.id};
+ const internal = {
+  idempotencyKey:randomUUID(), customerId:customer.id, serviceId:service.id,
+  professionalId:professional.id, startsLocal:day+'T19:00', customerAgreed:true,
+ };
+ await expect(bookings.requestInternal(receptionistActor,{...internal,customerAgreed:false})).rejects.toThrow('Confirme que o cliente');
+ await expect(bookings.requestInternal(receptionistActor,{...internal,customerId:foreignCustomer.id})).rejects.toThrow('Cliente não encontrado');
+ await db.service.update({where:{id:service.id},data:{public:false}});
+ const [staffBooking, replay] = await Promise.all([
+  bookings.requestInternal(receptionistActor,internal),
+  bookings.requestInternal(receptionistActor,internal),
+ ]);
+ expect(staffBooking.status).toBe('CONFIRMED');
+ expect(replay.id).toBe(staffBooking.id);
+ await expect(bookings.requestInternal(receptionistActor,{...internal,startsLocal:day+'T19:30'})).rejects.toThrow('dados diferentes');
+ expect(await db.administrativeAudit.count({where:{companyId:f.company.id,entityId:staffBooking.id,action:'BOOKING_STAFF_CONFIRMED',actorId:tenantB.user.id}})).toBe(1);
+ expect(await db.bookingRequest.findUniqueOrThrow({where:{id:staffBooking.id}})).toMatchObject({unitId:active.id,marketingOptIn:false});
+ expect(await db.posReceipt.count({where:{companyId:f.company.id}})).toBe(1);
 });
 it('keeps other-company sessions usable while branch access is revoked and restored', async () => {
  await attest();const active=await units.state(f.actor,f.draft.id,state()),other=await fixture();
