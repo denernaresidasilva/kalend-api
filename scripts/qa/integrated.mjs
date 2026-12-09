@@ -900,7 +900,7 @@ try {
         {
           environment: 'EXCLUSIVE_LOCAL_QA',
           technicalScenario,
-          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules','pwa-update','team-invitations','unit-foundation','assistant']:[technicalScenario],
+          modulesExecuted:technicalScenario==='full'?['team','widget','campaigns','intelligence','reviews','resources','intake','plan-modules','pwa-update','team-invitations','unit-foundation','unit-lifecycle','assistant']:[technicalScenario],
           results,
           officialHomologation: false,
         },
