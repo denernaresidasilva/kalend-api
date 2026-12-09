@@ -1,3 +1,4 @@
+import { assertCouponUses, couponCode, couponDiscount, lockCoupon } from '../operations/coupon-domain.js';
 import {bindCreatedService,bindCreatedProfessional} from '../units/created-catalog.js';
 import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {assertUnitAccess} from '../units/unit-domain.js';
@@ -9,7 +10,7 @@ import {resourceLock,resourceIds,resourceCalendar,assertResources,reserveResourc
 import {parseAttribution,recordAttribution} from '../campaigns/attribution.js';
 import { createHash } from 'node:crypto';
 import { clientBenefits } from '../operations/client-subscription-domain.js';
-import { proportionFloor } from '../operations/pos-domain.js';
+import { allocateNet, proportionFloor } from '../operations/pos-domain.js';
 import { cancelBookingInTx } from './booking-cancellation.js';
 import { validateWaitlistConversion, completeWaitlistConversion } from './waitlist-conversion.js';
 import {
@@ -36,7 +37,7 @@ const requestSelect = {
   items: { select: { id: true, serviceName: true, priceCents: true, durationMinutes: true, startsAt: true, endsAt: true, professional: { select: { displayName: true } } }, orderBy: { startsAt: 'asc' as const } },
 } as const;
 const publicRequestSelect = {
-  id: true, status: true, createdAt: true,
+  id: true, status: true, createdAt: true, couponDiscountCents: true,
   items: { select: { serviceName: true, priceCents: true, durationMinutes: true, startsAt: true, professional: { select: { displayName: true } } }, orderBy: { startsAt: 'asc' as const } },
 } as const;
 type PublicBookingRequest = Prisma.BookingRequestGetPayload<{ select: typeof publicRequestSelect }>;
@@ -135,7 +136,7 @@ export class BookingsService {
 
   async request(slug: string, input: unknown, retry = 0, authenticatedUserId?: string): Promise<PublicBookingRequest> {
     const company = await this.publicCompany(slug);
-    const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId', 'attribution','unitSlug']);
+    const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId', 'attribution','unitSlug','couponCode','couponTotalCents']);
     const unitId=await this.resolvePublicUnit(company.id,body.unitSlug);
     const idempotencyKey = string(body.idempotencyKey, 'idempotencyKey', 80);
     if (!/^[0-9a-f-]{36}$/i.test(idempotencyKey)) throw new BadRequestException('Chave de solicitação inválida.');
@@ -149,14 +150,12 @@ export class BookingsService {
     const email = customerInput.email === undefined || customerInput.email === '' ? null : string(customerInput.email, 'email', 254).trim().toLowerCase();
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('E-mail inválido.');
     const phone = normalizePhone(string(customerInput.phone, 'phone', 32));
-    if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 8) throw new BadRequestException('Selecione de um a oito serviços.');
-
-    const requested = body.items.map((raw) => {
-      const item = object(raw, ['serviceId', 'professionalId', 'startsAt']);
-      return { serviceId: uuid(item.serviceId), professionalId: uuid(item.professionalId), startsAt: parseInstant(item.startsAt) };
-    });
+    const requested = this.parseScheduledItems(body.items);
+    const promotion = body.couponCode === undefined ? null : couponCode(body.couponCode);
+    if (promotion) integer(body.couponTotalCents, 'couponTotalCents', 0, 800_000_000);
+    else if (body.couponTotalCents !== undefined) throw new BadRequestException('Informe o cupom cotado.');
     const attribution=parseAttribution(body.attribution);
-    const requestHash = createHash('sha256').update(JSON.stringify({ ...(unitId?{unitId}:{}),...(attribution?{attribution}:{}), name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
+    const requestHash = createHash('sha256').update(JSON.stringify({ ...(unitId?{unitId}:{}),...(attribution?{attribution}:{}), ...(promotion ? { promotion, couponTotalCents: body.couponTotalCents } : {}), name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
     const replaySelect = { ...publicRequestSelect, requestHash: true,unitId:true } as const;
     const replay = (row: Prisma.BookingRequestGetPayload<{ select: typeof replaySelect }>): PublicBookingRequest => {
       if (row.unitId !== unitId || row.requestHash !== requestHash) throw new ConflictException('Chave de solicitação já utilizada com dados diferentes. Envie uma nova solicitação.');
@@ -181,9 +180,21 @@ export class BookingsService {
         }
         if(authenticatedUserId&&customer.userId===authenticatedUserId)for(const item of profiles){const benefit=await clientBenefits(tx,company.id,customer.id,item.startsAt);item.subscriptionDiscountCents=proportionFloor(item.priceCents,benefit.discountBps,10000);item.clientSubscriptionId=benefit.discountSubscriptionId;item.priceCents-=item.subscriptionDiscountCents;}
         await this.assertBookingConflicts(tx, company.id, unitId, customer.id, profiles);
+        let appliedCoupon: { couponId: string; couponDiscountCents: number } | undefined;
+        if (promotion) {
+          if (profiles.some(item => (item.subscriptionDiscountCents ?? 0) > 0))
+            throw new ConflictException('O cupom não acumula com o desconto do clube. Remova o cupom para manter o benefício.');
+          await lockCoupon(tx, company.id, promotion);
+          const quote = await this.calculateBookingCoupon(tx, company.id, promotion, profiles);
+          if (quote.totalCents !== body.couponTotalCents)
+            throw new ConflictException('O valor do cupom mudou. Consulte o desconto novamente.');
+          const net = allocateNet(profiles.map((item, index) => ({ id: String(index), gross: item.priceCents })), quote.discountCents);
+          profiles.forEach((item, index) => { item.priceCents = net.get(String(index))!; });
+          appliedCoupon = { couponId: quote.couponId, couponDiscountCents: quote.discountCents };
+        }
         const opportunity=opportunityId?await validateWaitlistConversion(tx,company.id,customer.id,opportunityId,profiles,unitId):null;
         const consentedAt = new Date();
-        const created = await tx.bookingRequest.create({ data: { companyId: company.id,unitId, customerId: customer.id, idempotencyKey, requestHash, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
+        const created = await tx.bookingRequest.create({ data: { companyId: company.id,unitId, customerId: customer.id, idempotencyKey, requestHash, ...appliedCoupon, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
         await reserveResources(tx,company.id,created.id);
         await recordAttribution(tx,this.entitlements,company.id,created.id,attribution);
         if(opportunity)await tx.waitlistOpportunity.update({where:{id:opportunity.id},data:{status:'REQUESTED',requestId:created.id}});
@@ -202,6 +213,40 @@ export class BookingsService {
       if (isSerializationConflict(error) && retry < 2) return this.request(slug, input, retry + 1, authenticatedUserId);
       throw error;
     }
+  }
+
+  private parseScheduledItems(input: unknown) {
+    if (!Array.isArray(input) || input.length < 1 || input.length > 8) throw new BadRequestException('Selecione de um a oito serviços.');
+
+    return input.map((raw) => {
+      const item = object(raw, ['serviceId', 'professionalId', 'startsAt']);
+      return { serviceId: uuid(item.serviceId), professionalId: uuid(item.professionalId), startsAt: parseInstant(item.startsAt) };
+    });
+  }
+
+  private async calculateBookingCoupon(tx: Prisma.TransactionClient, companyId: string, code: string, profiles: RequestedItem[]) {
+    const coupon = await tx.posCoupon.findUnique({ where: { companyId_code: { companyId, code } } });
+    const subtotalCents = profiles.reduce((total, item) => total + item.priceCents, 0);
+    if (!coupon?.active || !coupon.publicBooking || (coupon.expiresAt && coupon.expiresAt <= new Date()) || subtotalCents < coupon.minSubtotalCents)
+      throw new ConflictException('Cupom indisponível para este agendamento.');
+    await assertCouponUses(tx, companyId, coupon);
+    const discountCents = couponDiscount(coupon, subtotalCents);
+    if (!discountCents) throw new ConflictException('Cupom indisponível para este agendamento.');
+    return { couponId: coupon.id, subtotalCents, discountCents, totalCents: subtotalCents - discountCents };
+  }
+
+  async quoteCoupon(slug: string, input: unknown) {
+    const body = object(input, ['couponCode', 'items', 'unitSlug']);
+    const code = couponCode(body.couponCode);
+    const company = await this.publicCompany(slug);
+    const unitId = await this.resolvePublicUnit(company.id, body.unitSlug);
+    const items = this.parseScheduledItems(body.items);
+    return this.prisma.$transaction(async tx => {
+      if (unitId) await assertNewUnitOperation(tx, { companyId: company.id, unitId }, this.entitlements);
+      const profiles = await this.prepareScheduledItems(tx, company, unitId, items, true);
+      const { couponId: _id, ...quote } = await this.calculateBookingCoupon(tx, company.id, code, profiles);
+      return quote;
+    }, { isolationLevel: 'RepeatableRead' });
   }
 
   private async prepareScheduledItems(
@@ -325,10 +370,16 @@ export class BookingsService {
   async decide(companyId: string, requestId: string, decision: 'CONFIRMED' | 'REJECTED', unitId:string|null=null) {
     return withBillingConflictRetry(() => this.prisma.$transaction(async (tx) => {
       await resourceLock(tx,companyId);
-      const request = await tx.bookingRequest.findFirst({ where: { id: requestId, companyId,unitId }, include: { items: true } });
+      const request = await tx.bookingRequest.findFirst({ where: { id: requestId, companyId,unitId }, include: { items: true, coupon: { select: { id: true, code: true, maxUses: true } } } });
       if (!request) throw new NotFoundException('Solicitação não encontrada.');
       if (request.status !== 'REQUESTED') throw new ConflictException('A solicitação já foi processada.');
       if (decision === 'CONFIRMED') {
+        if (request.coupon) {
+          await lockCoupon(tx, companyId, request.coupon.code);
+          if (request.holdExpiresAt <= new Date())
+            throw new ConflictException('A reserva do cupom expirou. Solicite um novo agendamento.');
+          await assertCouponUses(tx, companyId, request.coupon, { bookingId: request.id });
+        }
         const lockKeys = [
           ...new Set(request.items.map((item) => `${companyId}:professional:${item.professionalId}`)),
           `${companyId}:customer:${request.customerId}`,

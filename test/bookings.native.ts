@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { OperationsService } from '../src/operations/operations.service.js';
 import { BookingsService } from '../src/bookings/bookings.service.js';
 import { EntitlementsService } from '../src/billing/entitlements.service.js';
 
@@ -317,4 +318,51 @@ it('isolates CRM search and audited edits while expiring old access links and co
     where:{companyId:a.id,action:'CUSTOMER_DIRECTORY_EXPORTED',actorId:owner.userId},
   });
   expect(exportAudit.detail).toEqual({count:1,filtered:true});
+});
+
+it('reserves opted-in public coupons once across concurrent booking and POS flows', async () => {
+  const actor = {companyId:a.id,userId:a.members[0].userId,membershipId:a.members[0].id,role:'OWNER'};
+  const ops = new OperationsService(db as never, new EntitlementsService(db as never));
+  await ops.createCoupon(actor,{code:'PRIVATEQA',percentBps:1000,maxUses:1});
+  const promo = await ops.createCoupon(actor,{code:'PUBLICQA',fixedCents:333,maxUses:1,publicBooking:true});
+  const first = payload();
+  first.items.push(payload(a,a.profiles[1],60).items[0]);
+  const second = payload(a,a.profiles[0],120);
+  const quoteInput = {couponCode:promo.code,items:first.items};
+  await expect(bookings.quoteCoupon(a.slug,{...quoteInput,couponCode:'PRIVATEQA'})).rejects.toThrow('indisponível');
+  await expect(bookings.quoteCoupon(b.slug,{couponCode:promo.code,items:payload(b).items})).rejects.toThrow('indisponível');
+  expect(await bookings.quoteCoupon(a.slug,quoteInput)).toEqual({subtotalCents:10000,discountCents:333,totalCents:9667});
+  await expect(bookings.request(a.slug,{...first,couponCode:promo.code,couponTotalCents:9668})).rejects.toThrow('valor do cupom mudou');
+
+  const race = await Promise.allSettled([
+    bookings.request(a.slug,{...first,couponCode:promo.code,couponTotalCents:9667}),
+    bookings.request(a.slug,{...second,couponCode:promo.code,couponTotalCents:4667}),
+  ]);
+  expect(race.filter(result=>result.status==='fulfilled')).toHaveLength(1);
+  const held = await db.bookingRequest.findFirstOrThrow({where:{companyId:a.id,couponId:promo.id}});
+  const booked = held.idempotencyKey === first.idempotencyKey ? first : second;
+  const quoteTotal = held.idempotencyKey === first.idempotencyKey ? 9667 : 4667;
+  const replay = await bookings.request(a.slug,{...booked,couponCode:promo.code,couponTotalCents:quoteTotal});
+  expect(replay.id).toBe(held.id);
+  expect(replay.couponDiscountCents).toBe(333);
+  expect(replay.items.reduce((sum,item)=>sum+item.priceCents,0)).toBe(quoteTotal);
+
+  const otherSale = await ops.openSale(actor,{idempotencyKey:randomUUID()});
+  await ops.addLine(actor,otherSale.id,{serviceId:a.service.id,professionalId:a.profiles[0].id});
+  await expect(ops.coupon(actor,otherSale.id,{code:promo.code})).rejects.toThrow('Limite de uso');
+  await expect(db.posSale.update({where:{id:otherSale.id},data:{couponId:promo.id}})).rejects.toThrow('Coupon use limit exceeded');
+  await db.bookingRequest.update({where:{id:held.id},data:{holdExpiresAt:new Date(Date.now()-1)}});
+  await expect(bookings.decide(a.id,held.id,'CONFIRMED')).rejects.toThrow('reserva do cupom expirou');
+  expect((await ops.coupon(actor,otherSale.id,{code:promo.code})).totalCents).toBe(4667);
+  await expect(bookings.quoteCoupon(a.slug,quoteInput)).rejects.toThrow('Limite de uso');
+
+  const next = await ops.createCoupon(actor,{code:'PUBLICNEXT',percentBps:1000,maxUses:1,publicBooking:true});
+  const newRequest = payload(a,a.profiles[0],180);
+  const confirmed = await bookings.request(a.slug,{...newRequest,couponCode:next.code,couponTotalCents:4500});
+  await bookings.decide(a.id,confirmed.id,'CONFIRMED');
+  const sale = await ops.openSale(actor,{idempotencyKey:randomUUID(),bookingRequestId:confirmed.id});
+  expect(sale.totalCents).toBe(4500);
+  await expect(ops.coupon(actor,sale.id,{code:next.code})).rejects.toThrow('já recebe o desconto');
+  await expect(db.posSale.update({where:{id:sale.id},data:{couponId:next.id}})).rejects.toThrow('Booking already applies a public coupon');
+  expect(await db.posReceipt.count({where:{companyId:a.id}})).toBe(0);
 });

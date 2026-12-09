@@ -49,6 +49,13 @@ export class PublicBookingsController {
     return this.service.availability(slug, serviceId, date, professionalId,await this.service.publicUnitId(slug,unit));
   }
 
+  @Post(':slug/coupon-quote')
+  @UseGuards(AuthOriginGuard)
+  async quoteCoupon(@Param('slug') slug: string, @Body() body: unknown, @Req() req: AuthRequest) {
+    await this.rateLimit.consume('public-booking-coupon-quote', req.ip ?? 'unknown', 30, 300);
+    return this.service.quoteCoupon(slug, body);
+  }
+
   @Post(':slug/requests')
   @UseGuards(AuthOriginGuard)
   async request(@Param('slug') slug: string, @Body() body: unknown, @Req() req: AuthRequest) {

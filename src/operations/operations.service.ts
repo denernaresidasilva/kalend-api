@@ -1,3 +1,4 @@
+import { assertCouponUses, couponCode, couponDiscount, lockCoupon } from './coupon-domain.js';
 import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {catalogScope,professionalUnitScope} from '../units/unit-catalog.js';
 import {unitScope,unitHashInput,assertUnitAccess,assertNewUnitOperation} from '../units/unit-domain.js';
@@ -15,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EntitlementsService } from '../billing/entitlements.service.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
-import { integer, object, string, uuid } from '../common/validation.js';
+import { boolean, integer, object, string, uuid } from '../common/validation.js';
 import { confirmLoyalty, reverseLoyalty } from './loyalty-domain.js';
 import { saleEvent, scheduleFollowups } from './operational-messages.js';
 import { cashBalance, generateCommissions, reconcileCommissions } from './commission-domain.js';
@@ -90,8 +91,8 @@ export class OperationsService {
     return this.change(actor, managers, async tx => { await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);const row = await tx.posProduct.create({ data: { companyId: actor.companyId, name: string(body.name, 'name', 120), priceCents: body.priceCents as number } }); await this.audit(tx, actor, 'PRODUCT_CREATED', { productId: row.id }); return row; });
   }
   async createCoupon(actor: Operator, input: unknown) {
-    const body = object(input, ['code', 'percentBps', 'fixedCents', 'minSubtotalCents', 'maxUses', 'expiresAt']);
-    const code = string(body.code, 'code', 40).toUpperCase(); if (!/^[A-Z0-9_-]{3,40}$/.test(code)) throw new BadRequestException('Código de cupom inválido.');
+    const body = object(input, ['code', 'percentBps', 'fixedCents', 'minSubtotalCents', 'maxUses', 'expiresAt', 'publicBooking']);
+    const code = couponCode(body.code); boolean(body.publicBooking, 'publicBooking');
     if ((body.percentBps !== undefined) === (body.fixedCents !== undefined)) throw new BadRequestException('Escolha percentual ou valor fixo.');
     if (body.percentBps !== undefined) integer(body.percentBps, 'percentBps', 1, 10000);
     if (body.fixedCents !== undefined) integer(body.fixedCents, 'fixedCents', 1, 100_000_000);
@@ -99,7 +100,7 @@ export class OperationsService {
     if (body.maxUses !== undefined) integer(body.maxUses, 'maxUses', 1, 1_000_000);
     const expiresAt = body.expiresAt === undefined ? null : new Date(string(body.expiresAt, 'expiresAt', 40));
     if (expiresAt && (!Number.isFinite(expiresAt.getTime()) || expiresAt <= new Date())) throw new BadRequestException('Validade do cupom inválida.');
-    return this.change(actor, managers, async tx => { await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);const row = await tx.posCoupon.create({ data: { companyId: actor.companyId, code, percentBps: body.percentBps as number | undefined, fixedCents: body.fixedCents as number | undefined, minSubtotalCents: body.minSubtotalCents as number | undefined, maxUses: body.maxUses as number | undefined, expiresAt } }); await this.audit(tx, actor, 'COUPON_CREATED', { couponId: row.id }); return row; });
+    return this.change(actor, managers, async tx => { await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);const row = await tx.posCoupon.create({ data: { companyId: actor.companyId, code, percentBps: body.percentBps as number | undefined, fixedCents: body.fixedCents as number | undefined, minSubtotalCents: body.minSubtotalCents as number | undefined, maxUses: body.maxUses as number | undefined, expiresAt, publicBooking: body.publicBooking === true } }); await this.audit(tx, actor, 'COUPON_CREATED', { couponId: row.id }); return row; });
   }
   async cashOpen(actor: Operator, input: unknown) {
     const body = object(input, ['openingCents']); integer(body.openingCents, 'openingCents', 0, 100_000_000);
@@ -186,14 +187,17 @@ export class OperationsService {
     return this.change(actor, managers, async tx => { const sale = await this.sale(tx, actor, id); this.assertEditable(sale); const totals = totalSale(sale.lines, body.amountCents as number); await tx.posSale.update({ where: { id }, data: { ...totals, discountReason: reason, couponId: null } }); await this.audit(tx, actor, 'DISCOUNT_AUTHORIZED', { amountCents: body.amountCents as number, reason }, id); return this.sale(tx, actor, id); });
   }
   async coupon(actor: Operator, id: string, input: unknown) {
-    const body = object(input, ['code']); const code = string(body.code, 'code', 40).toUpperCase();
+    const body = object(input, ['code']); const code = couponCode(body.code);
     return this.change(actor, cashiers, async tx => {
       const sale = await this.sale(tx, actor, id); this.assertEditable(sale);
+      if (sale.bookingRequestId && await tx.bookingRequest.findFirst({
+        where: { companyId: actor.companyId, id: sale.bookingRequestId, couponId: { not: null } }, select: { id: true },
+      })) throw new ConflictException('Esta comanda já recebe o desconto do cupom do agendamento.');
+      await lockCoupon(tx, actor.companyId, code);
       const coupon = await tx.posCoupon.findUnique({ where: { companyId_code: { companyId: actor.companyId, code } } });
       if (!coupon || !coupon.active || (coupon.expiresAt && coupon.expiresAt <= new Date()) || sale.subtotalCents < coupon.minSubtotalCents) throw new ConflictException('Cupom indisponível para esta comanda.');
-      const uses = await tx.posSale.count({ where: { companyId: actor.companyId, couponId: coupon.id, id: { not: id }, status: { not: 'CANCELLED' } } });
-      if (coupon.maxUses !== null && uses >= coupon.maxUses) throw new ConflictException('Limite de uso do cupom atingido.');
-      const discount = Math.min(sale.subtotalCents, coupon.fixedCents ?? Math.floor(sale.subtotalCents * coupon.percentBps! / 10000));
+      await assertCouponUses(tx, actor.companyId, coupon, { saleId: id });
+      const discount = couponDiscount(coupon, sale.subtotalCents);
       await tx.posSale.update({ where: { id }, data: { ...totalSale(sale.lines, discount), couponId: coupon.id, discountReason: `Cupom ${code}` } }); await this.audit(tx, actor, 'COUPON_APPLIED', { couponId: coupon.id, discountCents: discount }, id); return this.sale(tx, actor, id);
     });
   }
