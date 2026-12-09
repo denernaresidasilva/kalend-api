@@ -169,6 +169,28 @@ export class TenantBookingsController {
     return this.service.setAvailability(req.tenant!.companyId, id, body,req.tenant!.unitId??null,operator(req));
   }
 
+  @Get('professionals/:id/schedule-blocks')
+  @TenantRoles('OWNER', 'ADMIN')
+  scheduleBlocks(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.service.scheduleBlocks(operator(req), id);
+  }
+
+  @Post('professionals/:id/schedule-blocks')
+  @TenantRoles('OWNER', 'ADMIN')
+  createScheduleBlock(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
+    return this.service.createScheduleBlock(operator(req), id, body);
+  }
+
+  @Post('professionals/:id/schedule-blocks/:blockId/cancel')
+  @TenantRoles('OWNER', 'ADMIN')
+  cancelScheduleBlock(
+    @Req() req: AuthRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('blockId', new ParseUUIDPipe()) blockId: string,
+  ) {
+    return this.service.cancelScheduleBlock(operator(req), id, blockId);
+  }
+
   @Post('services/:id/professionals')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')

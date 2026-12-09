@@ -26,6 +26,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { retryableBillingConflict, withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import { EntitlementsService } from '../billing/entitlements.service.js';
 import { assertAvailability, assertItemsDoNotOverlap, assertNoOverlap, assertNoScheduleOverlap, localMinuteToUtc, parseInstant, wallClock } from './booking-domain.js';
+import { companyLocalInstant } from '../common/company-local-time.js';
+import { assertNoScheduleBlock, scheduleBlockWindow } from './schedule-blocks.js';
 import { integer, object, string, uuid } from '../common/validation.js';
 
 const requestSelect = {
@@ -101,6 +103,14 @@ export class BookingsService {
     const endBound = new Date(`${dateValue}T23:59:59.999Z`);
     endBound.setUTCHours(endBound.getUTCHours() + 15);
     const occupied = await this.prisma.bookingRequestItem.findMany({ where: { companyId: company.id, startsAt: { lt: endBound }, endsAt: { gt: startBound }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { professionalId: true, startsAt: true, endsAt: true } });
+    const blocks = await this.prisma.professionalScheduleBlock.findMany({
+      where: {
+        ...scheduleBlockWindow(company.id, unitId, startBound, endBound),
+        professionalId: { in: service.professionalLinks.map(({ professional }) => professional.id) },
+      },
+      select: { professionalId: true, startsAt: true, endsAt: true },
+    });
+    const unavailable = [...occupied, ...blocks];
     const resourceIdsForService=await resourceIds(this.prisma,company.id,serviceId,undefined,unitId),resources=await resourceCalendar(this.prisma,company.id,resourceIdsForService,startBound,endBound,[],unitId);
     return { date: dateValue, timezone: company.timezone, professionals: service.professionalLinks.map(({ professional }) => {
       const slots: string[] = [];
@@ -114,7 +124,7 @@ export class BookingsService {
           catch (error) { if (error instanceof ConflictException) continue; throw error; }
           const end = new Date(candidate.getTime() + service.durationMinutes * 60_000);
           const local = wallClock(candidate, company.timezone);
-          if (local.weekday !== weekday || occupied.some((item) => item.professionalId === professional.id && candidate < item.endsAt && end > item.startsAt)) continue;
+          if (local.weekday !== weekday || unavailable.some((item) => item.professionalId === professional.id && candidate < item.endsAt && end > item.startsAt)) continue;
           if(resources.unavailable||resources.intervals.some(i=>candidate<i.endsAt&&end>i.startsAt))continue;
           slots.push(candidate.toISOString());
         }
@@ -168,6 +178,7 @@ export class BookingsService {
           if (item.startsAt <= new Date()) throw new ConflictException('Escolha um horário futuro.');
           const end = new Date(item.startsAt.getTime() + service.durationMinutes * 60_000);
           assertAvailability(item.startsAt, service.durationMinutes, company.timezone, await tx.professionalAvailability.findMany({ where: { companyId: company.id,unitId, professionalId: item.professionalId, active: true }, select: { weekday: true, startMinute: true, endMinute: true } }));
+          await assertNoScheduleBlock(tx, company.id, unitId, { ...item, endsAt: end });
           profiles.push({ ...item, endsAt: end, serviceName: service.name, durationMinutes: service.durationMinutes, priceCents: service.priceCents });
           clientIntervals.push({ professionalId: item.professionalId, startsAt: item.startsAt, endsAt: end });
         }
@@ -235,6 +246,7 @@ export class BookingsService {
         ].sort();
         for (const lockKey of lockKeys) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
         for (const item of request.items) {
+          await assertNoScheduleBlock(tx, companyId, unitId, item);
           await assertResources(tx,companyId,item,request.items.map(i=>i.id),unitId);
           if (item.startsAt <= new Date()) throw new ConflictException('Não é possível confirmar um horário passado.');
           const professional = await tx.professionalProfile.findFirst({ where: { id: item.professionalId, companyId, active: true,...professionalUnitScope(unitId) }, select: { id: true } });
@@ -446,6 +458,80 @@ export class BookingsService {
       if(actor)await administrativeAudit(tx,actor.userId,'PROFESSIONAL_PROFILE',professionalId,'PROFESSIONAL_AVAILABILITY_CHANGED',{unitId,windowsCount:windows.length},companyId);
       return tx.professionalAvailability.findMany({ where: { companyId,unitId, professionalId }, orderBy: [{ weekday: 'asc' }, { startMinute: 'asc' }] });
     },{isolationLevel:'Serializable'}));
+  }
+
+  async scheduleBlocks(actor: Operator, professionalId: string) {
+    const { companyId, unitId = null } = actor;
+    return this.prisma.$transaction(async tx => {
+      await this.catalogActor(tx, companyId, actor, false);
+      const company = await tx.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
+      const blocks = await tx.professionalScheduleBlock.findMany({
+        where: { companyId, unitId, professionalId, cancelledAt: null, endsAt: { gt: new Date() } },
+        orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+      });
+      return { timezone: company.timezone, blocks };
+    });
+  }
+
+  async createScheduleBlock(actor: Operator, professionalId: string, input: unknown) {
+    const body = object(input, ['id', 'startsLocal', 'endsLocal', 'reason']);
+    const id = uuid(body.id);
+    const reason = string(body.reason, 'motivo', 300);
+    const { companyId, unitId = null } = actor;
+    return withBillingConflictRetry(() => this.prisma.$transaction(async tx => {
+      await this.catalogActor(tx, companyId, actor, false);
+      await resourceLock(tx, companyId);
+      if (unitId) await assertNewUnitOperation(tx, { companyId, unitId }, this.entitlements);
+      const professional = await tx.professionalProfile.findFirst({
+        where: { id: professionalId, companyId, active: true, ...professionalUnitScope(unitId) },
+        select: { id: true },
+      });
+      if (!professional) throw new NotFoundException('Profissional não encontrado nesta unidade.');
+      const company = await tx.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
+      const startsAt = companyLocalInstant(body.startsLocal, company.timezone);
+      const endsAt = companyLocalInstant(body.endsLocal, company.timezone);
+      const old = await tx.professionalScheduleBlock.findFirst({ where: { id, companyId, unitId, professionalId } });
+      if (old) {
+        if (old.reason !== reason || +old.startsAt !== +startsAt || +old.endsAt !== +endsAt)
+          throw new ConflictException('Identificador já utilizado em outro bloqueio.');
+        return old;
+      }
+      if (startsAt <= new Date() || endsAt <= startsAt || +endsAt - +startsAt > 366 * 86400000)
+        throw new BadRequestException('Informe um período futuro de até 366 dias.');
+      if (await tx.bookingRequestItem.findFirst({
+        where: {
+          companyId, professionalId, startsAt: { lt: endsAt }, endsAt: { gt: startsAt },
+          request: {
+            companyId, unitId,
+            OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }],
+          },
+        },
+        select: { id: true },
+      })) throw new ConflictException('Resolva os agendamentos deste período antes de bloquear a agenda.');
+      if (await tx.professionalScheduleBlock.count({
+        where: { companyId, unitId, professionalId, cancelledAt: null, endsAt: { gt: new Date() } },
+      }) >= 100) throw new ConflictException('Limite de 100 bloqueios ativos por profissional nesta unidade.');
+      const block = await tx.professionalScheduleBlock.create({
+        data: { id, companyId, unitId, professionalId, startsAt, endsAt, reason },
+      });
+      await administrativeAudit(tx, actor.userId, 'PROFESSIONAL_PROFILE', professionalId, 'PROFESSIONAL_SCHEDULE_BLOCK_CREATED', { blockId: id, unitId }, companyId);
+      return block;
+    }, { isolationLevel: 'Serializable' }));
+  }
+
+  async cancelScheduleBlock(actor: Operator, professionalId: string, id: string) {
+    const { companyId, unitId = null } = actor;
+    return withBillingConflictRetry(() => this.prisma.$transaction(async tx => {
+      await this.catalogActor(tx, companyId, actor, false);
+      await resourceLock(tx, companyId);
+      const block = await tx.professionalScheduleBlock.findFirst({ where: { id, companyId, unitId, professionalId } });
+      if (!block) throw new NotFoundException('Bloqueio de agenda não encontrado.');
+      if (!block.cancelledAt) {
+        await tx.professionalScheduleBlock.update({ where: { id }, data: { cancelledAt: new Date() } });
+        await administrativeAudit(tx, actor.userId, 'PROFESSIONAL_PROFILE', professionalId, 'PROFESSIONAL_SCHEDULE_BLOCK_CANCELLED', { blockId: id, unitId }, companyId);
+      }
+      return { id, cancelled: true };
+    }, { isolationLevel: 'Serializable' }));
   }
 
   async linkProfessionalServices(companyId: string, serviceId: string, input: unknown,actor?:Operator) {

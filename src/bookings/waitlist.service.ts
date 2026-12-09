@@ -1,3 +1,5 @@
+import { scheduleBlockWindow } from './schedule-blocks.js';
+import { resourceLock } from '../resources/resource-domain.js';
 import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import {catalogScope,professionalUnitScope} from '../units/unit-catalog.js';
 import {assertNewUnitOperation} from '../units/unit-domain.js';
@@ -512,6 +514,7 @@ export class WaitlistService {
               const result = await withBillingConflictRetry(() =>
                 this.db.$transaction(
                   async (tx) => {
+                    await resourceLock(tx, cfg.companyId);
                     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${cfg.companyId + ':waitlist'},0))::text`;
                     if (
                       !(await tx.waitlistEntry.findFirst({
@@ -528,6 +531,14 @@ export class WaitlistService {
                       }))
                     )
                       return false;
+                    const endsAt = new Date(startsAt.getTime() + entry.service.durationMinutes * 60000);
+                    if (await tx.professionalScheduleBlock.findFirst({
+                      where: {
+                        ...scheduleBlockWindow(cfg.companyId, entry.unitId, startsAt, endsAt),
+                        professionalId: pro.id,
+                      },
+                      select: { id: true },
+                    })) return false;
                     if (
                       await tx.waitlistOpportunity.findFirst({
                         where: {

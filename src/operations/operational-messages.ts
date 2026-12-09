@@ -1,3 +1,4 @@
+import { scheduleBlockWindow } from '../bookings/schedule-blocks.js';
 import {operationalBinding,sameOperationalBinding,operationalUuid,type OperationalUnitDb} from './operational-unit.js';
 import {professionalUnitScope} from '../units/unit-catalog.js';
 import {resourceIds,resourceCalendar,type ResourceDb} from '../resources/resource-domain.js';
@@ -7,7 +8,7 @@ import type { Prisma } from '@prisma/client';
 import { entitledWhere } from '../billing/commercial-policy.js';
 import { operationalEvent } from '../communication/operational-events.js';
 import type { Sale } from './operations.service.js';
-type DB=OperationalUnitDb & ResourceDb & Pick<Prisma.TransactionClient,'customerProfile'|'posMessageConsent'|'companyCommunicationTemplate'|'globalCommunicationOutbox'|'posSale'|'bookingRequest'|'posReceipt'|'posRefund'|'posServiceFollowup'|'subscription'|'waitlistOpportunity'|'waitlistSettings'|'bookingConfirmationInvitation'|'bookingConfirmationSettings'|'posPackageWallet'|'posPackageUse'|'posClientSubscriptionCycle'|'posGiftCard'|'professionalProfile'>;
+type DB=OperationalUnitDb & ResourceDb & Pick<Prisma.TransactionClient,'customerProfile'|'posMessageConsent'|'companyCommunicationTemplate'|'globalCommunicationOutbox'|'posSale'|'bookingRequest'|'posReceipt'|'posRefund'|'posServiceFollowup'|'subscription'|'waitlistOpportunity'|'waitlistSettings'|'bookingConfirmationInvitation'|'bookingConfirmationSettings'|'posPackageWallet'|'posPackageUse'|'posClientSubscriptionCycle'|'posGiftCard'|'professionalProfile'|'professionalScheduleBlock'>;
 export async function queueCustomerEvent(tx:DB,companyId:string,customerId:string,event:string,key:string,variables:Prisma.InputJsonObject={}){
  if(!operationalEvent(event)||!operationalUuid(companyId)||!operationalUuid(customerId))return null;
  const customer=await tx.customerProfile.findFirst({where:{id:customerId,companyId,company:{isActive:true,administrativeStatus:'ACTIVE'}},include:{user:true}});if(!customer?.userId||!customer.user?.isActive||!await tx.subscription.findFirst({where:entitledWhere(companyId)}))return null;
@@ -53,6 +54,7 @@ export async function operationalRecipient(db:DB,event:{event:string;companyId:s
  try{assertAvailability(offer.startsAt,offer.entry.service.durationMinutes,offer.entry.company.timezone,offer.professional.availability.filter(a=>a.active&&(a.unitId??null)===(offer.entry.unitId??null)));}catch{return null;}
  if(!await db.professionalProfile.findFirst({where:{id:offer.professionalId,companyId:event.companyId,active:true,...professionalUnitScope(offer.entry.unitId??null)},select:{id:true}}))return null;
  const end=new Date(offer.startsAt.getTime()+offer.entry.service.durationMinutes*60000);
+ if(await db.professionalScheduleBlock.findFirst({where:{...scheduleBlockWindow(event.companyId,offer.entry.unitId??null,offer.startsAt,end),professionalId:offer.professionalId},select:{id:true}}))return null;
  const required=await resourceIds(db,event.companyId,offer.entry.serviceId,undefined,offer.entry.unitId??null),calendar=await resourceCalendar(db,event.companyId,required,offer.startsAt,end,[],offer.entry.unitId??null);
  if(calendar.unavailable||calendar.intervals.some(i=>offer.startsAt<i.endsAt&&end>i.startsAt))return null;
  if(await db.bookingRequest.findFirst({where:{companyId:event.companyId,OR:[{status:'CONFIRMED'},{status:'REQUESTED',holdExpiresAt:{gt:new Date()}}],items:{some:{professionalId:offer.professionalId,startsAt:{lt:end},endsAt:{gt:offer.startsAt}}}}}))return null;

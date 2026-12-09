@@ -1,3 +1,4 @@
+import { assertNoScheduleBlock } from './schedule-blocks.js';
 import {professionalUnitScope} from '../units/unit-catalog.js';
 import { unitScope, unitHashInput } from '../units/unit-domain.js';
 import {
@@ -152,6 +153,9 @@ export class ReschedulingService {
           const endsAt = new Date(
             item.startsAt.getTime() + original.durationMinutes * 60000,
           );
+          await assertNoScheduleBlock(tx, actor.companyId, actor.unitId ?? null, {
+            professionalId: item.professionalId, startsAt: item.startsAt, endsAt,
+          });
           const conflicts = await tx.bookingRequestItem.findMany({
             where: {
               companyId: actor.companyId,

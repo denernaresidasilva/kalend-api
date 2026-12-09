@@ -135,7 +135,7 @@ it('isolates resources and campaign metrics through shared booking, branch settl
  const campaigns = new CampaignsService(db as never, rights, ops);
  const resources = new ResourcesService(db as never, ops, rights);
  vi.stubEnv('BILLING_PUBLIC_WEB_URL', 'https://web.qa.invalid');
- onTestFinished(() => vi.unstubAllEnvs());
+ onTestFinished(() => { vi.unstubAllEnvs(); });
  const { id: campaignId } = await campaigns.create(f.actor, {
   idempotencyKey:randomUUID(), name:'Campanha fictícia QA', utmSource:'newsletter',
   utmMedium:'email', utmCampaign:'conferencia',
@@ -164,6 +164,23 @@ it('isolates resources and campaign metrics through shared booking, branch settl
  await db.customerProfile.create({data:{companyId:f.company.id,userId:client.id,name:client.name,email:client.email,phone}});
  const starts=new Date(Date.now()+3*86400000);starts.setUTCHours(15,0,0,0);
  const payload=(unitSlug?:string,offset=0)=>({idempotencyKey:randomUUID(),termsAccepted:true,...(unitSlug?{unitSlug}:{}),customer:{name:client.name,email:client.email,phone},items:[{serviceId:service.id,professionalId:professional.id,startsAt:new Date(starts.getTime()+offset*60000).toISOString()}]});
+ const blockId = randomUUID();
+ const day = starts.toISOString().slice(0,10);
+ const blockInput = { id:blockId, startsLocal:day+'T15:00', endsLocal:day+'T16:00', reason:'Ausência fictícia QA' };
+ const block = await bookings.createScheduleBlock(branch,professional.id,blockInput);
+ expect((await bookings.createScheduleBlock(branch,professional.id,blockInput)).id).toBe(blockId);
+ expect((await bookings.scheduleBlocks(f.actor,professional.id)).blocks).toHaveLength(0);
+ expect((await bookings.scheduleBlocks(branch,professional.id)).blocks.map(row=>row.id)).toEqual([blockId]);
+ await expect(bookings.cancelScheduleBlock(f.actor,professional.id,blockId)).rejects.toThrow('Bloqueio de agenda não encontrado');
+ const branchSlots = async () => (await bookings.availability(f.company.slug,service.id,day,professional.id,active.id)).professionals[0].slots;
+ expect(await branchSlots()).not.toContain(block.startsAt.toISOString());
+ expect((await bookings.availability(f.company.slug,service.id,day,professional.id)).professionals[0].slots).toContain(block.startsAt.toISOString());
+ const blockOffset = (+block.startsAt - +starts) / 60000;
+ await expect(bookings.request(f.company.slug,payload(active.slug,blockOffset),0,client.id)).rejects.toThrow('bloqueio de agenda');
+ await bookings.cancelScheduleBlock(branch,professional.id,blockId);
+ await bookings.cancelScheduleBlock(branch,professional.id,blockId);
+ expect(await branchSlots()).toContain(block.startsAt.toISOString());
+ expect(await db.administrativeAudit.count({where:{companyId:f.company.id,action:{in:['PROFESSIONAL_SCHEDULE_BLOCK_CREATED','PROFESSIONAL_SCHEDULE_BLOCK_CANCELLED']}}})).toBe(2);
  await bookings.request(f.company.slug,payload(),0,client.id);
  await expect(bookings.request(f.company.slug,payload(active.slug),0,client.id)).rejects.toThrow();
  const branchStart = new Date(starts.getTime()+60*60000);

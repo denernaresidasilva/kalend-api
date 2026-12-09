@@ -242,6 +242,7 @@ model ProfessionalProfile {
   company      Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
   membership   Membership @relation(fields: [membershipId, companyId], references: [id, companyId], onDelete: Cascade)
   availability ProfessionalAvailability[]
+  scheduleBlocks ProfessionalScheduleBlock[]
   services     ServiceProfessional[]
   bookingItems BookingRequestItem[]
   createdAt    DateTime @default(now())
@@ -265,6 +266,21 @@ model ProfessionalAvailability {
   professional   ProfessionalProfile @relation(fields: [professionalId, companyId], references: [id, companyId], onDelete: Cascade)
 
   @@index([companyId, professionalId, weekday, active])
+}
+
+model ProfessionalScheduleBlock {
+  id             String @id @db.Uuid
+  companyId      String @db.Uuid
+  professionalId String @db.Uuid
+  unitId         String? @db.Uuid
+  startsAt       DateTime
+  endsAt         DateTime
+  reason         String
+  cancelledAt    DateTime?
+  professional   ProfessionalProfile @relation(fields: [professionalId, companyId], references: [id, companyId], onDelete: Cascade, map: "ProfessionalScheduleBlock_professional_fkey")
+  unit           BusinessUnit? @relation(fields: [unitId, companyId], references: [id, companyId], onDelete: NoAction, onUpdate: NoAction, map: "ProfessionalScheduleBlock_unit_fkey")
+
+  @@index([companyId, unitId, professionalId, cancelledAt, endsAt], map: "ProfessionalScheduleBlock_calendar_idx")
 }
 
 model ServiceProfessional {
@@ -2226,6 +2242,7 @@ model BusinessUnit {
  professionals UnitProfessional[]
  scopedWaitlistEntry WaitlistEntry[] @relation("UnitWaitlistEntry")
  scopedProfessionalAvailability ProfessionalAvailability[] @relation("UnitProfessionalAvailability")
+ professionalScheduleBlocks ProfessionalScheduleBlock[]
  scopedSharedResource SharedResource[] @relation("UnitSharedResource")
  scopedBusinessExpense BusinessExpense[] @relation("UnitBusinessExpense")
  scopedPosInventoryOperation PosInventoryOperation[] @relation("UnitPosInventoryOperation")
