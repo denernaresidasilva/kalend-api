@@ -1,3 +1,4 @@
+import {completedRscAbort} from './browser-network.mjs';
 // Entire integrated QA stack lives in new private /tmp directories and a new local PG cluster.
 import {
   mkdtempSync,
@@ -705,6 +706,7 @@ try {
       const failures = [],
         observations = [];
       let closing = false;
+      const networkChecks=[],networkFacts=[];
       page.on('pageerror', (e) =>
         failures.push({ kind: 'pageerror', name: e.name }),
       );
@@ -724,14 +726,12 @@ try {
       });
       page.on('requestfailed', (r) => {
         const aborted = r.failure()?.errorText === 'net::ERR_ABORTED';
-        const prefetch =
-          r.headers()['next-router-prefetch'] === '1' ||
-          r.headers()['purpose'] === 'prefetch';
+        const prefetch = r.headers()['next-router-prefetch'] === '1' || r.headers()['purpose'] === 'prefetch';
         const teardown = aborted && (closing || prefetch);
-        (teardown ? observations : failures).push({
-          kind: teardown ? 'teardown-abort' : 'network',
-          path: new URL(r.url()).pathname,
-        });
+        if(teardown){observations.push({kind:'teardown-abort',path:new URL(r.url()).pathname});return;}
+        const fact={aborted,rsc:r.headers().rsc==='1',method:r.method(),path:new URL(r.url()).pathname,sameWebOrigin:new URL(r.url()).origin===origin,status:0};
+        networkFacts.push(fact);
+        networkChecks.push(r.response().then(response=>{fact.status=response?.status()??0;}).catch(()=>{}));
       });
       await context.route('**/*', async (route) => {
         if ([origin, apiOrigin].includes(new URL(route.request().url()).origin))
@@ -780,6 +780,11 @@ try {
       await context.storageState({
         path: join(artifacts, account.label + '.state.private.json'),
       });
+      await Promise.all(networkChecks);
+      for(const fact of networkFacts){
+        if(completedRscAbort(fact,destination,true))observations.push({kind:'completed-rsc-abort',path:fact.path,status:fact.status});
+        else failures.push({kind:'network',path:fact.path,status:fact.status,aborted:fact.aborted,rsc:fact.rsc});
+      }
       results.push({
         role: account.role,
         frontendAuthenticated: true,

@@ -1,3 +1,4 @@
+import { runtimeProtocolIdentity } from '../common/runtime-protocol.js';
 import {TeamInvitationsService} from '../team/team-invitations.service.js';
 import { LifecycleService } from '../billing/lifecycle.service.js';
 import { PasswordSecurityService } from '../auth/password-security.service.js';
@@ -17,7 +18,10 @@ import { qaCommunicationEnabled } from './qa-policy.js';
 const qaOnly = process.argv.includes('--qa-only');
 const qaCheck = process.argv.includes('--qa-check');
 const startedAt = Date.now();
-if (
+const runtimeIdentity = runtimeProtocolIdentity('COMMUNICATION_WORKER');
+if (process.argv.includes('--identity')) {
+  console.log(JSON.stringify(runtimeIdentity));
+} else if (
   (!qaCheck && process.env.COMMUNICATION_WORKER_ENABLED !== 'true') ||
   ((qaOnly || qaCheck) && !qaCommunicationEnabled())
 ) {

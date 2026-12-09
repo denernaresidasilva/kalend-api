@@ -1,3 +1,4 @@
+import { runtimeProtocolIdentity } from '../common/runtime-protocol.js';
 import { PasswordSecurityService } from '../auth/password-security.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { maintain } from './maintenance.js';
@@ -13,7 +14,10 @@ import { AppModule } from '../app.module.js';
 import { LifecycleService } from '../billing/lifecycle.service.js';
 import { CommunicationEngine } from './engine.js';
 // Explicit, separately supervised domain scheduler. Does not send messages.
-if (process.env.COMMUNICATION_SCHEDULER_ENABLED !== 'true') {
+const runtimeIdentity = runtimeProtocolIdentity('DOMAIN_SCHEDULER');
+if (process.argv.includes('--identity')) {
+  console.log(JSON.stringify(runtimeIdentity));
+} else if (process.env.COMMUNICATION_SCHEDULER_ENABLED !== 'true') {
   console.error('COMMUNICATION_SCHEDULER_DISABLED');
   process.exitCode = 1;
 } else {

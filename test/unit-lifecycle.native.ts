@@ -1,5 +1,17 @@
+import { AppController } from '../src/app.controller.js';
+import { assertUnitArtifactCompatibility, readUnitScopeRequirement } from '../scripts/ops/unit-scope-compatibility.mjs';
+import { PackagesService } from '../src/operations/packages.service.js';
+import { GiftCardsService } from '../src/operations/gift-cards.service.js';
+import { SecretVault } from '../src/billing/secret-vault.js';
+import { BookingsService } from '../src/bookings/bookings.service.js';
+import { CommissionsService } from '../src/operations/commissions.service.js';
+import { LoyaltyService } from '../src/operations/loyalty.service.js';
+import { OperationalAutomations } from '../src/operations/automations.service.js';
+import { IntelligenceService } from '../src/intelligence/intelligence.service.js';
+import { UnitSessionService } from '../src/units/unit-session.service.js';
+import { credentialHash } from '../src/auth/auth.tokens.js';
 import { readFile, readdir } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -46,6 +58,21 @@ it('fails closed with no confirmed release and raw SQL cannot activate a draft',
  await expect(units.state(f.actor,f.draft.id,state())).rejects.toThrow('Ativação indisponível');
  await expect(db.businessUnit.update({ where: { id: f.draft.id }, data: { active: true, activatedAt: new Date() } })).rejects.toThrow('matching administrative audit');
  expect(await db.administrativeAudit.count({ where: { companyId: f.company.id, action: 'UNIT_ACTIVATED' } })).toBe(0);
+ const health=new AppController({} as never,db as never);
+ const before = await health.health();
+ const beforeRequirement = await readUnitScopeRequirement(pool);
+ expect(before).toMatchObject({ additionalUnitHistory: false, unitScopeRequired: false });
+ expect(beforeRequirement).toBe(false);
+ expect(() => assertUnitArtifactCompatibility(directory, 'api', beforeRequirement)).not.toThrow();
+ expect(() => assertUnitArtifactCompatibility(directory, 'web', before.unitScopeRequired)).not.toThrow();
+
+ await attest();
+ const after = await health.health();
+ const afterRequirement = await readUnitScopeRequirement(pool);
+ expect(after).toMatchObject({ additionalUnitHistory: false, unitScopeRequired: true });
+ expect(afterRequirement).toBe(true);
+ expect(() => assertUnitArtifactCompatibility(directory, 'api', afterRequirement)).toThrow('UNIT_SCOPE_COMPATIBLE_ARTIFACT_REQUIRED');
+ expect(() => assertUnitArtifactCompatibility(directory, 'web', after.unitScopeRequired)).toThrow('UNIT_SCOPE_COMPATIBLE_ARTIFACT_REQUIRED');
 });
 it('activates, deactivates and reactivates the same identity preserving first activation and audit', async () => {
  await attest(); const active = await units.state(f.actor,f.draft.id,state());
@@ -97,4 +124,136 @@ it('executes authorized paired stock transfer between lifecycle-activated units 
  expect((await inventory.dashboard(f.actor)).products.find(p=>p.id===product.id)?.stockMilli).toBe(2500);
  expect((await db.posProduct.findUniqueOrThrow({where:{id:product.id}})).stockMilli).toBe(3000);
  expect(await db.posReceipt.count({where:{companyId:f.company.id}})).toBe(0);
+});
+it('integrates shared professional conflict, branch attendance, manual settlement, commission, stock, loyalty and scoped followup exactly once', async () => {
+ await attest(); const active = await units.state(f.actor,f.draft.id,state()), branch = {...f.actor,unitId:active.id};
+ await db.planFeature.createMany({data:['agenda','business_intelligence'].map(code=>({planId:f.plan.id,code,name:code,enabled:true}))});
+ const bookings = new BookingsService(db as never,rights), commissions = new CommissionsService(db as never,ops),
+  loyalty = new LoyaltyService(db as never,ops), automations = new OperationalAutomations(db as never,ops), intelligence = new IntelligenceService(db as never,rights);
+ const windows=Array.from({length:7},(_,weekday)=>({weekday,startMinute:0,endMinute:1440}));
+ const professional=await db.professionalProfile.create({data:{companyId:f.company.id,membershipId:f.member.id,displayName:'Profissional compartilhado QA',availability:{create:windows}}});
+ const service=await db.service.create({data:{companyId:f.company.id,name:'Atendimento fictício QA',priceCents:3000,durationMinutes:30,professionalLinks:{create:{professionalId:professional.id}}}});
+ await units.setCatalog(f.actor,active.id,{kind:'SERVICE',recordId:service.id,enabled:true,expectedAssigned:false});
+ await units.setCatalog(f.actor,active.id,{kind:'PROFESSIONAL',recordId:professional.id,enabled:true,expectedAssigned:false});
+ await bookings.setAvailability(f.company.id,professional.id,{windows},active.id,branch);
+ const client=await db.user.create({data:{name:'Cliente fictício QA',email:randomUUID()+'@qa.invalid',passwordHash:'unused'}});
+ await db.membership.create({data:{companyId:f.company.id,userId:client.id,role:'CLIENT'}});
+ const phone='+55119'+String(Math.floor(Math.random()*1e8)).padStart(8,'0');
+ await db.customerProfile.create({data:{companyId:f.company.id,userId:client.id,name:client.name,email:client.email,phone}});
+ const starts=new Date(Date.now()+3*86400000);starts.setUTCHours(15,0,0,0);
+ const payload=(unitSlug?:string,offset=0)=>({idempotencyKey:randomUUID(),termsAccepted:true,...(unitSlug?{unitSlug}:{}),customer:{name:client.name,email:client.email,phone},items:[{serviceId:service.id,professionalId:professional.id,startsAt:new Date(starts.getTime()+offset*60000).toISOString()}]});
+ await bookings.request(f.company.slug,payload(),0,client.id);
+ await expect(bookings.request(f.company.slug,payload(active.slug),0,client.id)).rejects.toThrow();
+ const request=await bookings.request(f.company.slug,payload(active.slug,60),0,client.id);
+ await expect(bookings.decide(f.company.id,request.id,'CONFIRMED',null)).rejects.toThrow();
+ await bookings.decide(f.company.id,request.id,'CONFIRMED',active.id);
+ await expect(units.state(f.actor,active.id,state(false,true,active.activatedAt!.toISOString()))).rejects.toThrow('Resolva');
+ const sale=await ops.openSale(branch,{bookingRequestId:request.id,idempotencyKey:randomUUID()});
+ await expect(ops.openSale(f.actor,{bookingRequestId:request.id,idempotencyKey:randomUUID()})).rejects.toThrow();
+ await commissions.rules(f.actor,{professionalId:professional.id,serviceId:service.id,percentBps:1000});
+ await loyalty.configure(f.actor,{enabled:true,spendCents:1000,points:1,minPaidCents:1,referralPoints:0});
+ await automations.followup(f.actor,{serviceId:service.id,delayMinutes:1,enabled:true});
+ const material=await db.posProduct.create({data:{companyId:f.company.id,name:'Material fictício QA',stockManaged:true,priceCents:100}});
+ await inventory.move(branch,{productId:material.id,type:'ENTRY',quantityMilli:1000,unitCostCents:37,reason:'Entrada fictícia na filial QA',idempotencyKey:randomUUID()});
+ await inventory.recipe(f.actor,service.id,{materials:[{productId:material.id,quantityMilli:250}],reason:'Receita fictícia QA'});
+ await ops.lineAction(branch,sale.lines[0].id,'start');await ops.lineAction(branch,sale.lines[0].id,'complete');
+ await ops.cashOpen(branch,{openingCents:0});
+ const payment={idempotencyKey:randomUUID(),amountCents:3000,method:'CASH',confirmed:true};
+ const receipt=await ops.receive(branch,sale.id,payment);await ops.receive(branch,sale.id,payment);
+ await ops.finalize(branch,sale.id);await ops.finalize(branch,sale.id);
+ expect(await db.posReceipt.count({where:{companyId:f.company.id}})).toBe(1);
+ expect((await inventory.dashboard(branch)).products.find(row=>row.id===material.id)?.stockMilli).toBe(750);
+ expect((await inventory.dashboard(f.actor)).products.find(row=>row.id===material.id)?.stockMilli).toBe(0);
+ expect((await commissions.list(branch)).commissions[0].amountCents).toBe(300);
+ expect((await commissions.list(f.actor)).commissions).toHaveLength(0);
+ expect((await automations.settings(branch)).jobs).toHaveLength(1);expect((await automations.settings(f.actor)).jobs).toHaveLength(0);
+ expect((await db.posLoyaltyEntry.aggregate({where:{companyId:f.company.id,saleId:sale.id},_sum:{delta:true}}))._sum.delta).toBe(3);
+ const refund={idempotencyKey:randomUUID(),amountCents:1500,reason:'Estorno manual fictício QA',confirmed:true};
+ await ops.refund(branch,receipt.id,refund);await ops.refund(branch,receipt.id,refund);
+ expect(await db.posRefund.count({where:{companyId:f.company.id}})).toBe(1);
+ expect((await inventory.dashboard(branch)).products.find(row=>row.id===material.id)?.stockMilli).toBe(750);
+ expect((await commissions.list(branch)).commissions[0].amountCents).toBe(150);
+ expect((await db.posLoyaltyEntry.aggregate({where:{companyId:f.company.id,saleId:sale.id},_sum:{delta:true}}))._sum.delta).toBe(1);
+ const consumed=await db.posInventoryMovement.findFirstOrThrow({where:{companyId:f.company.id,lineId:sale.lines[0].id,quantityMilli:{lt:0}}});
+ const restore={quantityMilli:250,reason:'Material não utilizado devolvido fisicamente QA',idempotencyKey:randomUUID()};
+ await inventory.restore(branch,consumed.id,restore);await inventory.restore(branch,consumed.id,restore);
+ expect((await db.posProduct.findUniqueOrThrow({where:{id:material.id}})).stockMilli).toBe(1000);
+ const report=await intelligence.consolidated(f.actor,{});expect(report.units).toHaveLength(2);expect(report.totals.netCashFlowCents).toBe(1500);expect(report.operational.total.contributionCents).toBe(1350);
+ expect(await db.payment.count({where:{companyId:f.company.id}})).toBe(0);
+});
+it('keeps other-company sessions usable while branch access is revoked and restored', async () => {
+ await attest();const active=await units.state(f.actor,f.draft.id,state()),other=await fixture();
+ const member=await db.membership.create({data:{companyId:other.company.id,userId:f.user.id,role:'ADMIN'}});
+ const sessionService=new UnitSessionService(db as never);
+ async function identity(companyId:string){const future=new Date(Date.now()+86400000),session=await db.authSession.create({data:{userId:f.user.id,selectedCompanyId:companyId,credentialHash:credentialHash(f.user.passwordHash),expiresAt:future,refreshExpiresAt:future}});return{user:{id:f.user.id,name:f.user.name,email:f.user.email,isActive:true,isSuperAdmin:false},session:{id:session.id,selectedCompanyId:companyId,selectedUnitId:null,expiresAt:future,refreshExpiresAt:future}};}
+ const own=await identity(f.company.id),foreign=await identity(other.company.id);
+ await sessionService.select(own,{companyId:f.company.id,unitId:active.id});
+ expect((await sessionService.operation(own,active.id)).unitId).toBe(active.id);
+ await db.membership.update({where:{id:f.member.id},data:{role:'ADMIN',unitAccessMode:'SELECTED'}});
+ const main=await db.businessUnit.findFirstOrThrow({where:{companyId:f.company.id,isDefault:true}});
+ await db.membershipUnitAccess.create({data:{membershipId:f.member.id,companyId:f.company.id,unitId:main.id}});
+ await expect(sessionService.operation(own,active.id)).rejects.toThrow();
+ expect((await sessionService.operation(foreign,'main')).membershipId).toBe(member.id);
+ await db.membershipUnitAccess.create({data:{membershipId:f.member.id,companyId:f.company.id,unitId:active.id}});
+ expect((await sessionService.operation(own,active.id)).unitId).toBe(active.id);
+ expect((await db.authSession.findUniqueOrThrow({where:{id:foreign.session.id}})).revokedAt).toBeNull();
+});
+it('keeps package and gift funding in main while branch use and source refund preserve shared benefits without duplicate revenue', async () => {
+ await attest(); const active=await units.state(f.actor,f.draft.id,state()),branch={...f.actor,unitId:active.id};
+ await db.planFeature.createMany({data:['packages','gift_cards','business_intelligence'].map(code=>({planId:f.plan.id,code,name:code,enabled:true}))});
+ const packages=new PackagesService(db as never,ops,rights),gifts=new GiftCardsService(db as never,ops,rights,new SecretVault()),commissions=new CommissionsService(db as never,ops),intelligence=new IntelligenceService(db as never,rights);
+ const professional=await db.professionalProfile.create({data:{companyId:f.company.id,membershipId:f.member.id,displayName:'Profissional benefícios QA'}});
+ const service=await db.service.create({data:{companyId:f.company.id,name:'Sessão fictícia QA',priceCents:3000,durationMinutes:30,professionalLinks:{create:{professionalId:professional.id}}}});
+ for(const [kind,recordId]of[['SERVICE',service.id],['PROFESSIONAL',professional.id]])await units.setCatalog(f.actor,active.id,{kind,recordId,enabled:true,expectedAssigned:false});
+ const user=await db.user.create({data:{name:'Cliente benefícios QA',email:randomUUID()+'@qa.invalid',passwordHash:'unused'}}),member=await db.membership.create({data:{companyId:f.company.id,userId:user.id,role:'CLIENT'}}),customer=await db.customerProfile.create({data:{companyId:f.company.id,userId:user.id,name:user.name,email:user.email,phone:'+55119'+String(Math.floor(Math.random()*1e8)).padStart(8,'0')}}),client={companyId:f.company.id,userId:user.id,membershipId:member.id,role:'CLIENT'};
+ await ops.cashOpen(f.actor,{openingCents:0});await ops.cashOpen(branch,{openingCents:0});
+ const definition=await packages.create(f.actor,{name:'Pacote fictício QA',description:'Duas sessões QA',priceCents:6000,validityDays:30,terms:'Consumo após atendimento; estorno suspende saldo.',services:[{serviceId:service.id,sessions:2,professionalIds:[professional.id]}]});
+ const funding=await packages.sell(f.actor,{definitionId:definition.id,customerId:customer.id,idempotencyKey:randomUUID()});
+ const sourceReceipt=await ops.receive(f.actor,funding.id,{idempotencyKey:randomUUID(),amountCents:6000,method:'CASH',confirmed:true});await ops.finalize(f.actor,funding.id);
+ const wallet=await db.posPackageWallet.findFirstOrThrow({where:{sourceSaleId:funding.id},include:{sessions:true}});
+ expect((await packages.wallets(branch))).toHaveLength(0);expect((await packages.wallets(branch,false,customer.id))[0]).not.toHaveProperty('sourceSale');
+ await commissions.rules(f.actor,{professionalId:professional.id,serviceId:service.id,percentBps:1000});
+ const usage=await ops.openSale(branch,{customerId:customer.id,idempotencyKey:randomUUID()});await ops.addLine(branch,usage.id,{serviceId:service.id,professionalId:professional.id});
+ const line=await db.posSaleLine.findFirstOrThrow({where:{saleId:usage.id}}),reserve={sessionId:wallet.sessions[0].id,idempotencyKey:randomUUID()};
+ await packages.reserve(branch,line.id,reserve);await packages.reserve(branch,line.id,reserve);await ops.lineAction(branch,line.id,'start');await ops.lineAction(branch,line.id,'complete');await ops.finalize(branch,usage.id);await ops.finalize(branch,usage.id);
+ expect((await db.posPackageSession.findUniqueOrThrow({where:{id:wallet.sessions[0].id}})).state).toBe('CONSUMED');
+ const oldKey=process.env.GATEWAY_ENCRYPTION_KEY;process.env.GATEWAY_ENCRYPTION_KEY=randomBytes(32).toString('hex');
+ try{
+  const giftSale=await gifts.sell(f.actor,{customerId:customer.id,recipientId:customer.id,amountCents:5000,validityDays:365,message:'Presente fictício QA',idempotencyKey:randomUUID()});
+  await ops.receive(f.actor,giftSale.id,{idempotencyKey:randomUUID(),amountCents:5000,method:'CASH',confirmed:true});await ops.finalize(f.actor,giftSale.id);
+  const card=await db.posGiftCard.findFirstOrThrow({where:{sourceSaleId:giftSale.id}}),{code}=await gifts.code(client,card.id);
+  expect(await gifts.list(branch)).toHaveLength(0);
+  const sale=await ops.openSale(branch,{customerId:customer.id,idempotencyKey:randomUUID()});await ops.addLine(branch,sale.id,{serviceId:service.id,professionalId:professional.id});
+  const giftLine=await db.posSaleLine.findFirstOrThrow({where:{saleId:sale.id}}),redeem={code,amountCents:3000,idempotencyKey:randomUUID()};
+  const receipt=await gifts.redeem(branch,sale.id,redeem);await gifts.redeem(branch,sale.id,redeem);
+  const branchCash=await db.posCashSession.findFirstOrThrow({where:{companyId:f.company.id,unitId:active.id,closedAt:null}});expect((await db.posReceipt.findUniqueOrThrow({where:{id:receipt.receiptId!}})).cashSessionId).toBe(branchCash.id);
+  await ops.lineAction(branch,giftLine.id,'start');await ops.lineAction(branch,giftLine.id,'complete');await ops.finalize(branch,sale.id);
+  expect((await db.posGiftCard.findUniqueOrThrow({where:{id:card.id}})).balanceCents).toBe(2000);
+  expect((await intelligence.consolidated(f.actor,{})).totals.receivedCents).toBe(11000);
+  await ops.refund(f.actor,sourceReceipt.id,{idempotencyKey:randomUUID(),amountCents:3000,reason:'Estorno parcial do financiamento QA',confirmed:true});
+  expect((await db.posPackageWallet.findUniqueOrThrow({where:{id:wallet.id}})).status).toBe('SUSPENDED');
+  expect((await db.posCommission.findFirstOrThrow({where:{saleId:usage.id}})).amountCents).toBe(150);
+  const report=await intelligence.consolidated(f.actor,{});expect(report.totals.netCashFlowCents).toBe(8000);expect(report.operational.total.valueCents).toBe(4500);expect(report.operational.total.contributionCents).toBe(4050);
+  expect(await db.payment.count({where:{companyId:f.company.id}})).toBe(0);
+ }finally{if(oldKey===undefined)delete process.env.GATEWAY_ENCRYPTION_KEY;else process.env.GATEWAY_ENCRYPTION_KEY=oldKey;}
+});
+it('does not reuse old administrative audit as authorization for another SQL transition', async () => {
+ await attest();const active=await units.state(f.actor,f.draft.id,state());
+ const original=await db.administrativeAudit.findFirstOrThrow({where:{companyId:f.company.id,entityId:active.id,action:'UNIT_ACTIVATED'}});
+ await units.state(f.actor,active.id,state(false,true,active.activatedAt!.toISOString()));
+ await expect(db.$transaction(async tx=>{
+  await tx.$queryRaw`SELECT set_config('kalend.unit_transition_audit',${original.id},true),set_config('kalend.unit_scope_revision',${'d'.repeat(40)},true)`;
+  await tx.businessUnit.update({where:{id:active.id},data:{active:true}});
+ })).rejects.toThrow('matching administrative audit');
+ expect((await db.businessUnit.findUniqueOrThrow({where:{id:active.id}})).active).toBe(false);
+ expect(await db.administrativeAudit.count({where:{companyId:f.company.id,entityId:active.id}})).toBe(2);
+});
+it('rolls back administrative audit and unit mutation on a post-update database failure', async () => {
+ await attest();
+ await pool.query(`CREATE FUNCTION kalend_qa_unit_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."companyId"='${f.company.id}'::uuid THEN RAISE EXCEPTION 'QA_UNIT_WRITE_FAILURE'; END IF; RETURN NEW; END $$; CREATE TRIGGER qa_unit_fault AFTER UPDATE ON "BusinessUnit" FOR EACH ROW EXECUTE FUNCTION kalend_qa_unit_fault()`);
+ try{
+  await expect(units.state(f.actor,f.draft.id,state())).rejects.toThrow('QA_UNIT_WRITE_FAILURE');
+  expect((await db.businessUnit.findUniqueOrThrow({where:{id:f.draft.id}})).active).toBe(false);
+  expect(await db.administrativeAudit.count({where:{companyId:f.company.id,entityId:f.draft.id}})).toBe(0);
+ }finally{await pool.query('DROP TRIGGER qa_unit_fault ON "BusinessUnit"; DROP FUNCTION kalend_qa_unit_fault()');}
 });

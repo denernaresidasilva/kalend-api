@@ -10,3 +10,11 @@ export function assertUnitArtifactCompatibility(target,kind,required) {
  catch{throw Error('UNIT_SCOPE_COMPATIBLE_ARTIFACT_REQUIRED');}
  if(identity.unitScopeVersion!==1||!/^[a-f0-9]{40}$/.test(identity.revision??''))throw Error('UNIT_SCOPE_COMPATIBLE_ARTIFACT_REQUIRED');
 }
+export async function readUnitScopeRequirement(client) {
+ const flags=(await client.query(`SELECT to_regclass('public."BusinessUnit"') IS NOT NULL AS units,to_regclass('public."UnitScopeRelease"') IS NOT NULL AS proofs`)).rows[0];
+ if(typeof flags?.units!=='boolean'||typeof flags?.proofs!=='boolean')throw Error('UNIT_SCOPE_SCHEMA_CHECK_FAILED');
+ let required=false;
+ if(flags.units){const value=(await client.query(`SELECT EXISTS(SELECT 1 FROM "BusinessUnit" WHERE NOT "isDefault" AND "activatedAt" IS NOT NULL) AS required`)).rows[0]?.required;if(typeof value!=='boolean')throw Error('UNIT_SCOPE_HISTORY_CHECK_FAILED');required=value;}
+ if(flags.proofs){const value=(await client.query(`SELECT EXISTS(SELECT 1 FROM "UnitScopeRelease") AS required`)).rows[0]?.required;if(typeof value!=='boolean')throw Error('UNIT_SCOPE_ATTESTATION_CHECK_FAILED');required ||= value;}
+ return required;
+}

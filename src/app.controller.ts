@@ -22,12 +22,14 @@ export class AppController {
     await this.prisma.$queryRaw`SELECT 1`;
     const additionalUnitHistory = Boolean(await this.prisma.businessUnit.findFirst({ where: { isDefault: false, activatedAt: { not: null } }, select: { id: true } }));
 
+    const unitScopeRequired = additionalUnitHistory || Boolean(await this.prisma.unitScopeRelease.findFirst({ select: { revision: true } }));
     return {
       status: 'ok',
       revision: releaseRevision(),
       contractVersion: 1,
       unitScopeVersion: 1,
       additionalUnitHistory,
+      unitScopeRequired,
       api: 'online',
       database: 'connected',
       timestamp: new Date().toISOString(),
