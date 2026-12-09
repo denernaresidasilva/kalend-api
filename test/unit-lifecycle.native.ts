@@ -196,6 +196,23 @@ it('isolates resources and campaign metrics through shared booking, branch settl
  },0,client.id);
  await expect(bookings.decide(f.company.id,request.id,'CONFIRMED',null)).rejects.toThrow();
  await bookings.decide(f.company.id,request.id,'CONFIRMED',active.id);
+ await expect(bookings.createScheduleBlock(branch,professional.id,{
+  id:randomUUID(),startsLocal:day+'T14:00',endsLocal:day+'T14:30',reason:'Conflito de agenda fictício QA',
+ })).rejects.toThrow('Resolva os agendamentos');
+ const racingBlockId = randomUUID();
+ const racingPayload = payload(active.slug, 300);
+ const concurrent = await Promise.allSettled([
+  bookings.createScheduleBlock(branch,professional.id,{
+   id:racingBlockId,startsLocal:day+'T17:00',endsLocal:day+'T17:30',reason:'Concorrência de agenda QA',
+  }),
+  bookings.request(f.company.slug,racingPayload,0,client.id),
+ ]);
+ expect(concurrent.filter(result=>result.status==='fulfilled')).toHaveLength(1);
+ const persistedRace = await db.bookingRequest.findUnique({
+  where:{companyId_idempotencyKey:{companyId:f.company.id,idempotencyKey:racingPayload.idempotencyKey}},
+ });
+ if (persistedRace) await bookings.decide(f.company.id,persistedRace.id,'REJECTED',active.id);
+ else await bookings.cancelScheduleBlock(branch,professional.id,racingBlockId);
  await expect(units.state(f.actor,active.id,state(false,true,active.activatedAt!.toISOString()))).rejects.toThrow('Resolva');
  const sale=await ops.openSale(branch,{bookingRequestId:request.id,idempotencyKey:randomUUID()});
  await expect(ops.openSale(f.actor,{bookingRequestId:request.id,idempotencyKey:randomUUID()})).rejects.toThrow();

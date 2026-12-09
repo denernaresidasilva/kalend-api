@@ -29,7 +29,62 @@ export async function runUnitLifecycleSmoke(root){
   async function switchUnit(id){await page.goto(identity.web+'/painel/proprietario');const region=page.getByRole('region',{name:'Unidade de trabalho',exact:true});await region.locator('summary').click();await region.getByLabel('Unidade autorizada',{exact:true}).selectOption(id);const selected=page.waitForResponse(r=>r.url()===identity.api+'/auth/unit'&&r.request().method()==='POST');await region.getByRole('button',{name:'Usar unidade',exact:true}).click();if((await selected).status()!==200)throw Error('LIFECYCLE_REAL_UNIT_SELECTION_FAILED');await expect.poll(async()=>(await call('GET','/auth/me')).selectedUnitId).toBe(id===main.id?null:id);}
   await switchUnit(active.id);
   await call('GET','/operations/inventory',undefined,'main',409);
+
+  const campaignName = 'Campanha filial QA ' + randomUUID().slice(0,6);
+  await call('POST','/campaigns',{
+   idempotencyKey:randomUUID(),name:campaignName,utmSource:'newsletter',
+   utmMedium:'email',utmCampaign:'conferencia',
+  },active.id);
+  await page.goto(identity.web+'/conta/campanhas');
+  const campaignLink = page.locator('article')
+   .filter({has:page.getByRole('heading',{name:campaignName,exact:true})})
+   .getByRole('link',{name:'Abrir agendamento da campanha',exact:true});
+  await expect(campaignLink).toBeVisible();
+  const bookingUrl = new URL(await campaignLink.getAttribute('href'));
+  if(bookingUrl.origin!==identity.web||bookingUrl.searchParams.get('unit')!==active.slug)throw Error('LIFECYCLE_CAMPAIGN_LINK_WRONG_UNIT');
+  await page.goto(bookingUrl.toString());
+  await expect(page.getByLabel('Unidade para agendamento',{exact:true})).toHaveValue(active.slug);
+
+  const roomName = 'Sala filial QA ' + randomUUID().slice(0,6);
+  await page.goto(identity.web+'/conta/configuracoes/recursos');
+  await page.getByText('Novo recurso',{exact:true}).click();
+  await page.getByLabel('Nome do recurso',{exact:true}).fill(roomName);
+  const created = page.waitForResponse(r=>r.url()===identity.api+'/resources'&&r.request().method()==='POST');
+  await page.getByRole('button',{name:'Cadastrar recurso',exact:true}).click();
+  if((await created).status()!==201)throw Error('LIFECYCLE_BRANCH_RESOURCE_FORM_FAILED');
+  await expect(page.getByRole('heading',{name:roomName,exact:true})).toBeVisible();
   await switchUnit(main.id);
+  await page.goto(identity.web+'/conta/configuracoes/recursos');
+  await expect(page.getByText('Novo recurso',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:roomName,exact:true})).toHaveCount(0);
+  if((await call('GET','/resources')).resources.some(room=>room.name===roomName))throw Error('LIFECYCLE_BRANCH_RESOURCE_VISIBLE_IN_MAIN');
+  results.push({case:'BRANCH_CAMPAIGN_PUBLIC_LINK_AND_RESOURCE_FORM_ISOLATED_FROM_MAIN',status:'PASS'});
+  await page.goto(identity.web+'/painel/proprietario');
+  const management = await call('GET','/booking/catalog/management');
+  const professional = management.professionals.find(item=>item.active&&item.unitPublished);
+  if(!professional)throw Error('LIFECYCLE_MAIN_PROFESSIONAL_FIXTURE_REQUIRED');
+  await page.getByText('Gerenciar serviços e profissionais',{exact:true}).click();
+  const professionalSummary=page.getByText(professional.displayName+' · Ativo',{exact:true});
+  await professionalSummary.click();
+  await page.getByText('Bloqueios de agenda',{exact:true}).click();
+  const blockRegion=page.getByRole('region',{name:'Bloqueios desta unidade',exact:true});
+  const blockDay=new Date(Date.now()+5*86400000).toISOString().slice(0,10);
+  const blockReason='Bloqueio fictício de agenda QA';
+  await blockRegion.getByLabel('Início do bloqueio',{exact:true}).fill(blockDay+'T13:00');
+  await blockRegion.getByLabel('Fim do bloqueio',{exact:true}).fill(blockDay+'T14:00');
+  await blockRegion.getByLabel('Motivo do bloqueio',{exact:true}).fill(blockReason);
+  const schedulePath='/booking/professionals/'+professional.id+'/schedule-blocks';
+  const submitted=page.waitForResponse(r=>r.url()===identity.api+schedulePath&&r.request().method()==='POST');
+  await blockRegion.getByRole('button',{name:'Bloquear agenda',exact:true}).click();
+  if((await submitted).status()!==201)throw Error('LIFECYCLE_SCHEDULE_BLOCK_CREATE_FAILED');
+  const blockRow=blockRegion.getByRole('listitem').filter({hasText:blockReason});
+  await expect(blockRow).toBeVisible();
+  const cancelled=page.waitForResponse(r=>r.url().startsWith(identity.api+schedulePath+'/')&&r.url().endsWith('/cancel')&&r.request().method()==='POST');
+  await blockRow.getByRole('button',{name:'Cancelar bloqueio',exact:true}).click();
+  if((await cancelled).status()!==201)throw Error('LIFECYCLE_SCHEDULE_BLOCK_CANCEL_FAILED');
+  await expect(blockRow).toHaveCount(0);
+  results.push({case:'REAL_SCHEDULE_BLOCK_CREATE_AND_CANCEL_FORM',status:'PASS'});
+
   const product=await call('POST','/operations/products',{name:'Material entre filiais fictício QA',priceCents:100});
   await call('POST','/operations/inventory/products/'+product.id,{stockManaged:true,minimumMilli:0,costCents:37,priceCents:100,unit:'ML',reason:'Controle físico fictício QA'});
   await call('POST','/operations/inventory/movements',{productId:product.id,type:'ENTRY',quantityMilli:3000,unitCostCents:37,reason:'Entrada física fictícia QA',idempotencyKey:randomUUID()});
