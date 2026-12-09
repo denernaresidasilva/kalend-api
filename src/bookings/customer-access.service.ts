@@ -93,10 +93,21 @@ export class CustomerAccessService {
     return member.role === 'OWNER' || (member.role === 'ADMIN' && member.unitAccessMode === 'ALL');
   }
 
+  private directoryFilter(companyId: string, search: string): Prisma.CustomerProfileWhereInput {
+    const digits = search.replace(/\D/g, '');
+    return {
+      companyId,
+      ...(search ? { OR: [
+        { name: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        ...(digits.length >= 4 ? [{ phone: { contains: digits } }] : []),
+      ] } : {}),
+    };
+  }
+
   async directory(actor: Operator, input: unknown) {
     const body = object(input, ['search', 'cursor']);
     const search = body.search === '' || body.search === undefined ? '' : string(body.search, 'busca', 120);
-    const digits = search.replace(/\D/g, '');
     const cursor = body.cursor === undefined ? null : uuid(body.cursor);
     const { companyId } = actor;
     return this.db.$transaction(async tx => {
@@ -104,18 +115,29 @@ export class CustomerAccessService {
       if (cursor && !await tx.customerProfile.findFirst({ where: { companyId, id: cursor }, select: { id: true } }))
         throw new BadRequestException('Cursor inválido.');
       const rows = await tx.customerProfile.findMany({
-        where: {
-          companyId,
-          ...(cursor ? { id: { gt: cursor } } : {}),
-          ...(search ? { OR: [
-            { name: { contains: search, mode: 'insensitive' } },
-            { email: { contains: search, mode: 'insensitive' } },
-            ...(digits.length >= 4 ? [{ phone: { contains: digits } }] : []),
-          ] } : {}),
-        },
+        where: { ...this.directoryFilter(companyId, search), ...(cursor ? { id: { gt: cursor } } : {}) },
         select: directoryFields, orderBy: { id: 'asc' }, take: 31,
       });
       return { customers: rows.slice(0, 30), nextCursor: rows.length > 30 ? rows[29].id : null, canEdit };
+    }, { isolationLevel: 'RepeatableRead' });
+  }
+
+  async exportContacts(actor: Operator, input: unknown) {
+    const body = object(input, ['search']);
+    const search = body.search === '' || body.search === undefined ? '' : string(body.search, 'busca', 120);
+    const { companyId } = actor;
+    return this.db.$transaction(async tx => {
+      if (!await this.directoryMember(tx, actor)) throw new ForbiddenException('A exportação exige gestão de todas as unidades.');
+      const customers = await tx.customerProfile.findMany({
+        where: this.directoryFilter(companyId, search),
+        select: { name: true, email: true, phone: true },
+        orderBy: { id: 'asc' }, take: 10_001,
+      });
+      if (customers.length > 10_000) throw new BadRequestException('A busca excede 10 mil contatos. Restrinja a busca para exportar todos os resultados.');
+      await administrativeAudit(tx, actor.userId, 'COMPANY', companyId, 'CUSTOMER_DIRECTORY_EXPORTED', {
+        count: customers.length, filtered: search.length > 0,
+      }, companyId);
+      return { customers };
     }, { isolationLevel: 'RepeatableRead' });
   }
 
@@ -143,7 +165,9 @@ export class CustomerAccessService {
         where: { companyId, id: { not: id }, OR: contacts }, select: { id: true },
       })) throw new ConflictException('Já existe outro cliente com o e-mail ou telefone informado.');
       const updated = await tx.customerProfile.update({
-        where: { id_companyId: { id, companyId } }, data: { name, email, phone }, select: directoryFields,
+        where: { id_companyId: { id, companyId } },
+        data: { name, email, phone, updatedAt: new Date(Math.max(Date.now(), +customer.updatedAt + 1)) },
+        select: directoryFields,
       });
       if (emailChanged) await tx.customerActivation.updateMany({
         where: { companyId, customerId: id, usedAt: null, expiresAt: { gt: new Date() } },

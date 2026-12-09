@@ -105,6 +105,13 @@ export class TenantBookingsController {
     return this.customers.directory(operator(req), body);
   }
 
+  @Post('customers/directory/export')
+  @UseGuards(CompanySettingsGuard)
+  @TenantRoles('OWNER', 'ADMIN')
+  exportCustomerDirectory(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.customers.exportContacts(operator(req), body);
+  }
+
   @Patch('customers/:id')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')

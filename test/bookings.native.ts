@@ -310,4 +310,11 @@ it('isolates CRM search and audited edits while expiring old access links and co
   expect(audits).toHaveLength(1);
   expect(audits[0].detail).toEqual({nameChanged:true,emailChanged:true,phoneChanged:true});
   expect((await clients.directory(owner,{search:'98765-4321'})).customers[0].id).toBe(customer.id);
+  await expect(clients.exportContacts(limited,{search:''})).rejects.toThrow('exportação exige gestão');
+  expect((await clients.exportContacts(foreign,{search:'98765-4321'})).customers).toEqual([]);
+  expect((await clients.exportContacts(owner,{search:'98765-4321'})).customers).toEqual([{name:input.name,email:input.email,phone:input.phone}]);
+  const exportAudit = await db.administrativeAudit.findFirstOrThrow({
+    where:{companyId:a.id,action:'CUSTOMER_DIRECTORY_EXPORTED',actorId:owner.userId},
+  });
+  expect(exportAudit.detail).toEqual({count:1,filtered:true});
 });
