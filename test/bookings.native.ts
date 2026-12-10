@@ -379,6 +379,19 @@ it('groups duplicate CRM identities without modifying historical records, consen
   const secondary = await db.customerProfile.findUniqueOrThrow({where:{id:booking.customerId}});
   const ops = new OperationsService(db as never,new EntitlementsService(db as never));
   const sale = await ops.openSale(owner,{bookingRequestId:booking.id,idempotencyKey:randomUUID()});
+  await ops.cashOpen(owner,{openingCents:0});
+  await ops.lineAction(owner,sale.lines[0].id,'start');
+  await ops.lineAction(owner,sale.lines[0].id,'complete');
+  const receipt = await ops.receive(owner,sale.id,{idempotencyKey:randomUUID(),amountCents:sale.totalCents,method:'CASH',confirmed:true});
+  await ops.finalize(owner,sale.id);
+  await ops.refund(owner,receipt.id,{idempotencyKey:randomUUID(),amountCents:100,reason:'Estorno fictício CRM QA',confirmed:true});
+  const financial = async () => ({
+    sale:await db.posSale.findUnique({where:{id:sale.id}}),
+    receipts:await db.posReceipt.findMany({where:{companyId:a.id,saleId:sale.id},orderBy:{id:'asc'}}),
+    refunds:await db.posRefund.findMany({where:{companyId:a.id,saleId:sale.id},orderBy:{id:'asc'}}),
+  });
+  const originalFinancial = await financial();
+
   await db.posMessageConsent.createMany({data:[
     {companyId:a.id,customerId:primary.id,actorId:owner.userId,email:false,marketing:false},
     {companyId:a.id,customerId:secondary.id,actorId:owner.userId,email:true,marketing:true,emailSnapshot:secondary.email},
@@ -421,7 +434,8 @@ it('groups duplicate CRM identities without modifying historical records, consen
   expect(await consents()).toEqual(originalConsents);
   expect(await db.customerProfile.findUniqueOrThrow({where:{id:foreign.id}})).toEqual(foreign);
   expect(await db.bookingRequest.findUniqueOrThrow({where:{id:request.id}})).toEqual(booking);
-  expect((await db.posSale.findUniqueOrThrow({where:{id:sale.id}})).customerId).toBe(secondary.id);
+  expect(await financial()).toEqual(originalFinancial);
+  expect(originalFinancial.sale?.customerId).toBe(secondary.id);
   const audits = await db.administrativeAudit.findMany({where:{companyId:a.id,action:'CUSTOMER_PROFILES_MERGED'}});
   expect(audits).toHaveLength(1);
   expect(audits[0]).toMatchObject({actorId:owner.userId,entityId:winner.primaryId,detail:{secondaryId:secondary.id}});

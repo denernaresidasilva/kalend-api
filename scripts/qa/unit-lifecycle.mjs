@@ -180,7 +180,12 @@ export async function runUnitLifecycleSmoke(root){
   await page.getByRole('button',{name:'Confirmar mesclagem',exact:true}).click();
   await expect(page.getByText('Cadastros reunidos no CRM.',{exact:true})).toBeVisible();
   await page.getByText('Cadastros reunidos (1)',{exact:true}).click();
-  await expect(page.getByRole('listitem').filter({hasText:'Cliente fictício cupom QA'})).toBeVisible();
+  const secondaryContact=page.getByRole('listitem').filter({hasText:'Cliente fictício cupom QA'});
+  await expect(secondaryContact).toBeVisible();
+  await secondaryContact.getByRole('button',{name:'Editar cadastro de Cliente fictício cupom QA',exact:true}).click();
+  await secondaryContact.getByLabel('Nome do cliente',{exact:true}).fill('Contato secundário fictício atualizado QA');
+  await secondaryContact.getByRole('button',{name:'Salvar cadastro',exact:true}).click();
+  await expect(page.getByRole('listitem').filter({hasText:'Contato secundário fictício atualizado QA'})).toBeVisible();
   results.push({case:'CRM_DUPLICATE_PREVIEW_CONFIRMATION_AND_CANONICAL_SEARCH',status:'PASS'});
 
 
