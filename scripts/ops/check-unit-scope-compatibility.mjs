@@ -1,12 +1,13 @@
 import 'dotenv/config';
 import pg from 'pg';
-import { assertUnitArtifactCompatibility, readUnitScopeRequirement } from './unit-scope-compatibility.mjs';
+import { assertUnitArtifactCompatibility, devRuntimeUrl, readUnitScopeRequirement } from './unit-scope-compatibility.mjs';
 const [target,kind]=process.argv.slice(2);
 let required;
 if(kind==='api'){
- let url;try{url=new URL(process.env.DATABASE_URL??'');}catch{throw Error('EXCLUSIVE_DEV_RUNTIME_TARGET_REQUIRED');}
- if(!['postgres:','postgresql:'].includes(url.protocol)||(url.port&&url.port!=='5432')||url.hash||[...url.searchParams].some(([key,value])=>key!=='schema'||value!=='public')||url.pathname!=='/kalend_dev'||url.username!=='kalend_dev_runtime'||!['127.0.0.1','localhost'].includes(url.hostname))throw Error('EXCLUSIVE_DEV_RUNTIME_TARGET_REQUIRED');
- const client=new pg.Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000});
+ const client = new pg.Client({
+  connectionString: devRuntimeUrl(process.env.DATABASE_URL),
+  connectionTimeoutMillis: 5000,
+ });
  try{
   await client.connect();await client.query('BEGIN READ ONLY');
   const actual=(await client.query('SELECT current_database() AS name,current_user AS role')).rows[0];

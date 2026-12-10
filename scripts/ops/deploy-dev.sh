@@ -50,6 +50,7 @@ if [[ "$kind" = api ]]; then
   npm run build
   node scripts/ops/build-identity.mjs "$revision"
   node scripts/ops/check-dev-migration.mjs
+  node scripts/ops/check-unit-scope-compatibility.mjs "$release" "$kind"
   node scripts/ops/require-dev-backup.mjs "$app/.dev-backup-verified.json"
   # All migrations in this release must be reviewed as backward-compatible; no destructive rollback.
   npx prisma migrate deploy --config prisma.dev.config.mjs
