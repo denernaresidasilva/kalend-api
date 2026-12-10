@@ -324,9 +324,22 @@ it('reports capabilities without claiming financial or webhook homologation', as
   });
   expect(network.mock.calls[1][0].pathname).toBe('/subscriptions');
 });
+it.each(['ACTIVE', 'INACTIVE', 'EXPIRED'])(
+  'observes a verified %s checkout without treating it as a payment',
+  async (status) => {
+    reply({ id: 'CHEC_1', reference_id: 'payment', status, ...(status === 'ACTIVE' ? {} : { payments: [] }) });
+    await expect(adapter.reconcile({
+      paymentId: 'payment',
+      externalPaymentId: null,
+      externalCheckoutId: 'CHEC_1',
+    }, c)).resolves.toEqual([]);
+  },
+);
 it.each([
   {},
   { status: 'PAID' },
+  { id: 'CHEC_1', reference_id: 'foreign', status: 'ACTIVE', payments: [] },
+  { id: 'CHEC_1', reference_id: 'payment', status: 'ACTIVE', payments: [{ id: 'CHAR_1' }] },
   { reference_id: 'payment', payments: [{ id: 'CHAR_1' }] },
   { payments: Array.from({ length: 100 }, () => ({ id: 'CHAR_1' })) },
 ])(

@@ -380,10 +380,21 @@ export class PagBankAdapter implements GatewayProvider {
     }
     if (!i.externalCheckoutId)
       throw new ServiceUnavailableException('GATEWAY_REFERENCE_REQUIRED');
-    await this.api(
+    const checkout = await this.api(
       c,
       `/checkouts/${id(i.externalCheckoutId)}?limit=100&offset=0`,
     );
+    // Checkout availability is independent of settlement. An identified
+    // checkout without a payment can be observed without emitting an event.
+    if (
+      checkout.id === i.externalCheckoutId &&
+      checkout.reference_id === i.paymentId &&
+      (checkout.status === 'ACTIVE' ||
+        checkout.status === 'INACTIVE' ||
+        checkout.status === 'EXPIRED') &&
+      (checkout.payments === undefined ||
+        (Array.isArray(checkout.payments) && checkout.payments.length === 0))
+    ) return [];
     // Even a plausible payments[] is not a documented financial relationship.
     throw new ServiceUnavailableException(
       'PAGBANK_CHECKOUT_CONTRACT_UNVERIFIED',
