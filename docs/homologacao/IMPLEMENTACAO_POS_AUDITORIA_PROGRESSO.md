@@ -4,7 +4,7 @@ Início: 06/11/2026. Base API e261ebd / Web 18634eb, develop.
 Entrega integrada: sem push intermediário; QA oficial será independente após publicação.
 PROD/main preservados. Sem cobranças reais ou mensagens a clientes reais.
 
-A etapa mais recente está no [registro de 10/12](#retomada-em-10122026--agrupamento-auditado-de-duplicatas-no-crm).
+A etapa mais recente está no [registro de agenda e histórico](#retomada-em-10122026--identidade-na-agenda-e-histórico-autorizado).
 
 ## Estado em 09/12/2026
 
@@ -743,3 +743,6 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - Próxima ação nesta etapa: consolidar o histórico informativo em `src/bookings/confirmations.service.ts` e mostrar o cadastro de origem na Web sem ampliar unidade ou permissões.
 - API `82974b4` fecha a integração inicial com a agenda. O histórico informativo aceita consultar principal ou secundário, lista a origem de cada agendamento e mantém o filtro da unidade e a autorização de operação. Teste dirigido comprovou os resultados nas duas unidades, 403 para profissional e 404 para outra empresa. Outro teste verificou que agendamentos do secundário permanecem fora do portal pessoal do principal.
 - Revisão dos efeitos da agenda: consentimento e revalidação do Outbox continuam usando `customerId_companyId`; atribuição de campanha permanece por solicitação; carteiras, clube e gift cards continuam aplicando os identificadores de origem. Anamnese mantém identidade/autorização por atribuição e profissional. A expansão de grupo fica restrita à ocupação de agenda e ao histórico operacional autorizado. Sem alterações a ledgers ou migrations.
+- Histórico local API `efca8ad`, Web `e56494d`. Testes direcionados de reservas, lifecycle, operações e anamnese em PostgreSQL 129/129. Lint e typecheck dos dois repositórios, API unitária 1.033/1.033 e Web unitária 448/448 passaram. As regressões de snapshot e comprovação em navegador são independentes da homologação geral.
+- Próximo módulo: anexos e assinatura documental. Começar no contrato de resposta privada em `src/intake/intake.service.ts` e alinhar upload/descarga à autorização da atribuição e às rotinas de exportação e retenção de `src/intake/intake-privacy.service.ts` e `src/communication/maintenance.ts`. O aceite autenticado de formulário existente é evidência da aplicação. A assinatura documental e os anexos seguem pendentes, assim como franquias/adicionais, matriz de permissões, cobertura PWA e provedores. DEV e PROD seguem sem publicação.
+- Regressão final do runtime API `efca8ad`: HTTP E2E 258/258, PostgreSQL 281/281 com lock real observado. Release tests 6/6 por repositório e auditoria npm de produção sem vulnerabilidades reportadas. A primeira rodada browser parou no nome acessível do seletor de histórico. Com Web `11157c3` o smoke `/tmp/kalend-qa-integrated-19PO52` passou 7 casos base e 16 do ciclo operacional, incluindo o agendamento do secundário no histórico do principal com origem identificada. Compilou API/Web, atestou os artefatos locais e aplicou as migrations exclusivamente no cluster efêmero. Nenhum push ou deploy.
