@@ -13,6 +13,7 @@ import { administrativeAudit } from '../common/administrative-audit.js';
 import { uuid } from '../common/validation.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import { openIntakeContent } from './intake-content.js';
+import { openIntakeAttachment } from './intake-attachment.js';
 @Injectable()
 export class IntakePrivacyService {
   constructor(
@@ -145,12 +146,15 @@ export class IntakePrivacyService {
         const r = await tx.intakeResponse.findFirst({
           where: { id, assignment: { customer: { userId } } },
           include: {
-            payload: true,
+            payload: { include: { attachment: true } },
             assignment: { include: { revision: true } },
           },
         });
         if (!r) throw new NotFoundException();
         const content = openIntakeContent(r, this.vault);
+        const attachment = r.payload?.attachment
+          ? openIntakeAttachment(r.payload.attachment, r.companyId, id, this.vault)
+          : undefined;
         await administrativeAudit(
           tx,
           userId,
@@ -160,7 +164,7 @@ export class IntakePrivacyService {
           { scope: 'SELF' },
           r.companyId,
         );
-        return content;
+        return { ...content, ...(attachment ? { attachment } : {}) };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );

@@ -1,6 +1,7 @@
 import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { openIntakeContent } from './intake-content.js';
+import { intakeAttachment, intakeAttachmentDigest, openIntakeAttachment } from './intake-attachment.js';
 import {
   BadRequestException,
   ConflictException,
@@ -446,6 +447,7 @@ export class IntakeService {
       'answers',
       'consentAccepted',
       'shareWithProfessional',
+      'attachment',
     ]);
     if (
       b.consentAccepted !== true ||
@@ -472,10 +474,11 @@ export class IntakeService {
               },
             },
           },
-          response: { include: { payload: true } },
+          response: { include: { payload: { include: { attachment: true } } } },
         },
       });
       if (!a) throw new NotFoundException();
+      const attachment = b.attachment === undefined ? undefined : intakeAttachment(b.attachment);
       const d = definition(a.revision);
       if (b.definitionDigest !== a.revision.definitionDigest)
         throw new ConflictException(
@@ -495,7 +498,11 @@ export class IntakeService {
           a.response.payload.ciphertext,
           `${actor.companyId}:intake:${id}:${a.response.id}`,
         );
-        if (old !== canonical)
+        const stored = a.response.payload.attachment;
+        const oldAttachment = stored
+          ? openIntakeAttachment(stored, actor.companyId, a.response.id, this.vault)
+          : undefined;
+        if (old !== canonical || JSON.stringify(oldAttachment) !== JSON.stringify(attachment))
           throw new ConflictException(
             'Este formulário já possui resposta imutável.',
           );
@@ -532,6 +539,16 @@ export class IntakeService {
       await tx.intakeResponsePayload.create({
         data: { responseId, companyId: actor.companyId, ciphertext },
       });
+      if (attachment) {
+        const encrypted = this.vault.encrypt(
+          JSON.stringify(attachment),
+          `${actor.companyId}:intake-attachment:${responseId}`,
+        );
+        await tx.intakeResponseAttachment.create({ data: {
+          responseId, companyId: actor.companyId, ciphertext: encrypted,
+          contentDigest: intakeAttachmentDigest(encrypted),
+        } });
+      }
       await tx.intakeResponseAccess.create({
         data: {
           responseId,
@@ -557,6 +574,7 @@ export class IntakeService {
         {
           version: a.revision.version,
           professionalConsent: shareWithProfessional,
+          hasAttachment: !!attachment,
         },
         actor.companyId,
       );
@@ -627,7 +645,7 @@ export class IntakeService {
           where: { id, assignment: this.scope(actor) },
           include: {
             assignment: { include: { revision: true } },
-            payload: true,
+            payload: { include: { attachment: true } },
             access: true,
           },
         });
@@ -641,6 +659,9 @@ export class IntakeService {
             'O cliente não autorizou o compartilhamento com o profissional.',
           );
         const content = openIntakeContent(r, this.vault);
+        const attachment = r.payload?.attachment
+          ? openIntakeAttachment(r.payload.attachment, r.companyId, r.id, this.vault)
+          : undefined;
         await administrativeAudit(
           tx,
           actor.userId,
@@ -652,6 +673,7 @@ export class IntakeService {
         );
         return {
           ...content,
+          ...(attachment ? { attachment } : {}),
           professionalConsent: r.access?.professionalConsent ?? false,
         };
       },

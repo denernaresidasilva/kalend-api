@@ -2257,6 +2257,16 @@ model IntakeResponsePayload {
  companyId String @db.Uuid
  response IntakeResponse @relation(fields:[responseId,companyId],references:[id,companyId],onDelete:Restrict)
  ciphertext String
+ attachment IntakeResponseAttachment?
+ @@unique([responseId,companyId])
+}
+
+model IntakeResponseAttachment {
+ responseId String @id @db.Uuid
+ companyId String @db.Uuid
+ payload IntakeResponsePayload @relation(fields:[responseId,companyId],references:[responseId,companyId],onDelete:Cascade)
+ ciphertext String
+ contentDigest String
  @@unique([responseId,companyId])
 }
 

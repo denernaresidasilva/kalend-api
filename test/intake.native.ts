@@ -326,8 +326,15 @@ it('requires the correct informed consent and encrypts bounded answers with immu
   await expect(
     intake.respond(c.actor, task.id, answer('0'.repeat(64))),
   ).rejects.toThrow('versão');
-  const input = answer(detail.definitionDigest),
-    [one, two] = await Promise.all([
+  const attachment = {
+      name: 'Exame QA.pdf',
+      base64: Buffer.from('%PDF-1.4\n% QA synthetic\n%%EOF').toString('base64'),
+    },
+    input = { ...answer(detail.definitionDigest), attachment };
+  await expect(intake.respond(c.actor, task.id, {
+    ...input, attachment: { ...attachment, name: '../../exame.pdf' },
+  })).rejects.toThrow('PDF');
+  const [one, two] = await Promise.all([
       intake.respond(c.actor, task.id, input),
       intake.respond(c.actor, task.id, input),
     ]);
@@ -342,6 +349,15 @@ it('requires the correct informed consent and encrypts bounded answers with immu
   );
   expect((await intake.view(c.actor, one.id)).answers).toEqual(input.answers);
   expect((await intake.view(a.actor, one.id)).answers).toEqual(input.answers);
+  expect((await intake.view(a.actor, one.id)).attachment).toEqual(attachment);
+  await expect(intake.view(b.actor, one.id)).rejects.toThrow();
+  const privacy = new IntakePrivacyService(db as never, new SecretVault());
+  expect((await privacy.exportOwn(c.actor.userId, one.id)).attachment).toEqual(attachment);
+  await expect(privacy.exportOwn(b.actor.userId, one.id)).rejects.toThrow();
+  const storedAttachment = await db.intakeResponseAttachment.findUniqueOrThrow({ where: { responseId: one.id } });
+  expect(storedAttachment.ciphertext).not.toContain(attachment.base64);
+  await expect(db.intakeResponseAttachment.deleteMany()).rejects.toThrow('retention');
+  await expect(intake.respond(c.actor, task.id, answer(detail.definitionDigest))).rejects.toThrow('imutável');
   await expect(
     intake.respond(c.actor, task.id, {
       ...input,
@@ -417,12 +433,19 @@ it('expires private content without removing immutable response evidence or othe
       ciphertext: 'QA expired fixture',
     },
   });
+  await db.intakeResponseAttachment.create({
+    data: {
+      responseId: id, companyId: a.company.id,
+      ciphertext: 'QA expired attachment fixture', contentDigest: '0'.repeat(64),
+    },
+  });
   await expect(intake.view(c.actor, id)).rejects.toThrow('retenção');
   const result = await maintain(db as never);
   expect(result.expiredIntakePayloads).toBe(1);
   expect(
     await db.intakeResponsePayload.findUnique({ where: { responseId: id } }),
   ).toBeNull();
+  expect(await db.intakeResponseAttachment.findUnique({ where: { responseId: id } })).toBeNull();
   expect(await db.intakeResponse.count()).toBe(2);
   expect(
     await db.intakeResponsePayload.findUnique({ where: { responseId: r.id } }),
