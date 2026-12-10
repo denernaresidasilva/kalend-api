@@ -9,6 +9,7 @@ import { ConfirmationsService } from '../bookings/confirmations.service.js';
 import { WaitlistService } from '../bookings/waitlist.service.js';
 import { OperationalAutomations } from '../operations/automations.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { GlobalPush } from './push.js';
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../app.module.js';
@@ -57,7 +58,10 @@ if (process.argv.includes('--identity')) {
           ),
         );
       } else {
+        const notifications = app.get(NotificationsService);
         const maintenance = await maintain(app.get(PrismaService));
+        const inboxCleanup = await notifications.cleanup();
+        await app.get(GlobalPush).cleanup();
         const commercial = await app.get(LifecycleService).reconcile();
         const recovery = await app.get(PasswordSecurityService).dispatch();
         const teamInvitations=await app.get(TeamInvitationsService).dispatch();
@@ -66,15 +70,16 @@ if (process.argv.includes('--identity')) {
         const waitlist=await app.get(WaitlistService).match();
         const operational = await app.get(OperationalAutomations).due();
         const temporal = await engine.temporal();
-        const inbox = await app.get(NotificationsService).ingest();
+        const inbox = await notifications.ingest();
         const batch = await engine.run();
         console.log(JSON.stringify({
           mode: 'COMMERCIAL',
           phase: 'batch-complete',
+          revision: runtimeIdentity.revision,
           durationMs: Date.now() - startedAt,
           temporal, maintenance, commercial, recovery, teamInvitations,
           operational,waitlist,confirmations,clientSubscriptions,
-          inbox,
+          inbox, inboxCleanup, pushCleanup: 'completed',
           ...batch,
         }));
       }
