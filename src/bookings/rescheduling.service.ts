@@ -1,3 +1,4 @@
+import { assertBookingIntervalFree, canonicalBookingCustomer } from './booking-conflicts.js';
 import { assertNoScheduleBlock } from './schedule-blocks.js';
 import {professionalUnitScope} from '../units/unit-catalog.js';
 import { unitScope, unitHashInput } from '../units/unit-domain.js';
@@ -23,7 +24,6 @@ import { object, string, uuid } from '../common/validation.js';
 import {
   assertAvailability,
   assertItemsDoNotOverlap,
-  assertNoOverlap,
   parseInstant,
 } from './booking-domain.js';
 import { attendanceEvent } from './attendance-domain.js';
@@ -112,6 +112,7 @@ export class ReschedulingService {
           throw new ConflictException(
             'Encerre a comanda no PDV antes de reagendar.',
           );
+        const canonicalId = await canonicalBookingCustomer(tx, actor.companyId, request.customerId);
         const locks = [
           ...new Set([
             ...request.items.map(
@@ -120,7 +121,7 @@ export class ReschedulingService {
             ...items.map(
               (i) => actor.companyId + ':professional:' + i.professionalId,
             ),
-            actor.companyId + ':customer:' + request.customerId,
+            actor.companyId + ':customer:' + canonicalId,
           ]),
         ].sort();
         for (const l of locks)
@@ -156,26 +157,9 @@ export class ReschedulingService {
           await assertNoScheduleBlock(tx, actor.companyId, actor.unitId ?? null, {
             professionalId: item.professionalId, startsAt: item.startsAt, endsAt,
           });
-          const conflicts = await tx.bookingRequestItem.findMany({
-            where: {
-              companyId: actor.companyId,
-              requestId: { not: requestId },
-              startsAt: { lt: endsAt },
-              endsAt: { gt: item.startsAt },
-              request: {
-                OR: [
-                  { status: 'CONFIRMED' },
-                  { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } },
-                ],
-              },
-              OR: [
-                { professionalId: item.professionalId },
-                { request: { customerId: request.customerId } },
-              ],
-            },
-            select: { startsAt: true, endsAt: true },
-          });
-          assertNoOverlap(item.startsAt, endsAt, conflicts);
+          await assertBookingIntervalFree(
+            tx, actor.companyId, canonicalId, { ...item, endsAt }, request.id,
+          );
           await assertResources(
             tx,
             actor.companyId,

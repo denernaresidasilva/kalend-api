@@ -6,6 +6,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { OperationsService } from '../src/operations/operations.service.js';
 import { BookingsService } from '../src/bookings/bookings.service.js';
+import { ReschedulingService } from '../src/bookings/rescheduling.service.js';
 import { EntitlementsService } from '../src/billing/entitlements.service.js';
 
 const { connectionString, directory } = nativeTarget();
@@ -482,4 +483,90 @@ it('allows either customer merge or concurrent activation without binding a merg
     const activatedUser = await db.user.findUniqueOrThrow({ where: { email: body.email } });
     expect(stored.userId).toBe(activatedUser.id);
   }
+});
+
+async function mergeForAgenda(primaryId: string, secondaryId: string) {
+  const actor = { companyId: a.id, userId: a.members[0].userId, membershipId: a.members[0].id, role: 'OWNER' };
+  const pair = { primaryId, secondaryId };
+  const preview = await clients.mergeCustomers(actor, pair, false);
+  if (!('previewVersion' in preview)) throw Error('Expected merge preview');
+  await clients.mergeCustomers(actor, { ...pair, previewVersion: preview.previewVersion }, true);
+  return actor;
+}
+
+it('blocks overlapping agenda intervals across merged profiles and professionals, then frees cancelled slots', async () => {
+  const primaryInput = payload();
+  const reserved = await bookings.request(a.slug, primaryInput);
+  await bookings.decide(a.id, reserved.id, 'CONFIRMED');
+  const primary = await db.bookingRequest.findUniqueOrThrow({ where: { id: reserved.id } });
+  const secondaryInput = payload(a, a.profiles[1], 45);
+  const later = await bookings.request(a.slug, secondaryInput);
+  await bookings.decide(a.id, later.id, 'CONFIRMED');
+  const secondary = await db.bookingRequest.findUniqueOrThrow({ where: { id: later.id }, include: { items: true } });
+  const owner = await mergeForAgenda(primary.customerId, secondary.customerId);
+
+  const overlap = { ...payload(a, a.profiles[1], 15), customer: secondaryInput.customer };
+  await expect(bookings.request(a.slug, overlap)).rejects.toThrow('indisponível');
+  const startsLocal = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: a.timezone, dateStyle: 'short', timeStyle: 'short',
+  }).format(new Date(overlap.items[0].startsAt)).replace(' ', 'T');
+  const internal = {
+    idempotencyKey: randomUUID(), customerId: secondary.customerId, serviceId: a.service.id,
+    professionalId: a.profiles[1].id, startsLocal, customerAgreed: true,
+  };
+  await expect(bookings.requestInternal(owner, internal)).rejects.toThrow('indisponível');
+  await expect(bookings.requestInternal({ ...owner, userId: b.members[0].userId }, internal)).rejects.toMatchObject({ status: 403 });
+
+  const move = new ReschedulingService(db as never, new OperationsService(db as never, new EntitlementsService(db as never)));
+  const reschedule = { idempotencyKey: randomUUID(), reason: 'Reagendamento QA', items: [{
+    itemId: secondary.items[0].id, professionalId: a.profiles[1].id, startsAt: overlap.items[0].startsAt,
+  }] };
+  await expect(move.move(owner, later.id, reschedule)).rejects.toThrow('indisponível');
+  await expect(bookings.request(b.slug, { ...payload(b), customer: secondaryInput.customer })).resolves.toHaveProperty('status', 'REQUESTED');
+  await bookings.cancel(a.id, reserved.id, owner.userId, 'Cancelamento QA');
+  const changed = await move.move(owner, later.id, reschedule);
+  await expect(move.move(owner, later.id, reschedule)).resolves.toEqual(changed);
+  expect(await db.bookingRequest.findUniqueOrThrow({ where: { id: later.id } })).toMatchObject({ customerId: secondary.customerId });
+  await expect(bookings.request(a.slug, primaryInput)).resolves.toMatchObject({ id: reserved.id, status: 'CANCELLED' });
+});
+
+it('allows only one concurrent booking across members of the same identity group', async () => {
+  const first = payload();
+  const second = payload(a, a.profiles[1], 15);
+  const [primary, secondary] = await Promise.all([first, second].map(input => db.customerProfile.create({
+    data: { companyId: a.id, ...input.customer },
+  })));
+  await mergeForAgenda(primary.id, secondary.id);
+  const results = await Promise.allSettled([bookings.request(a.slug, first), bookings.request(a.slug, second)]);
+  expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+  const rejection = results.find(result => result.status === 'rejected');
+  expect(rejection?.reason).toMatchObject({ status: 409 });
+  expect(await db.bookingRequest.count({ where: { companyId: a.id } })).toBe(1);
+});
+
+it('revalidates pre-merge requests on approval and ignores a finished past interval', async () => {
+  const first = await bookings.request(a.slug, payload());
+  await bookings.decide(a.id, first.id, 'CONFIRMED');
+  const secondInput = payload(a, a.profiles[1], 15);
+  const second = await bookings.request(a.slug, secondInput);
+  const [primary, secondary] = await Promise.all([first.id, second.id].map(id =>
+    db.bookingRequest.findUniqueOrThrow({ where: { id } }),
+  ));
+  const actor = await mergeForAgenda(primary.customerId, secondary.customerId);
+  await expect(bookings.decide(a.id, second.id, 'CONFIRMED')).rejects.toThrow('indisponível');
+
+  // Simulate an elapsed interval without waiting for the fixture date.
+  await db.bookingRequestItem.updateMany({
+    where: { companyId: a.id, requestId: first.id },
+    data: { startsAt: new Date(Date.now() - 3600000), endsAt: new Date(Date.now() - 1800000) },
+  });
+  const ops = new OperationsService(db as never, new EntitlementsService(db as never));
+  const sale = await ops.openSale(actor, { bookingRequestId: first.id, idempotencyKey: randomUUID() });
+  await ops.cashOpen(actor, { openingCents: 0 });
+  await ops.lineAction(actor, sale.lines[0].id, 'start');
+  await ops.lineAction(actor, sale.lines[0].id, 'complete');
+  await ops.receive(actor, sale.id, { idempotencyKey: randomUUID(), amountCents: sale.totalCents, method: 'CASH', confirmed: true });
+  await ops.finalize(actor, sale.id);
+  await expect(bookings.decide(a.id, second.id, 'CONFIRMED')).resolves.toHaveProperty('status', 'CONFIRMED');
+  expect(await db.posSale.findUniqueOrThrow({ where: { id: sale.id } })).toMatchObject({ customerId: primary.customerId, status: 'PAID' });
 });

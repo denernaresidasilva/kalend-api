@@ -1,3 +1,4 @@
+import { resourceLock } from '../resources/resource-domain.js';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import * as bcrypt from 'bcrypt';
@@ -150,6 +151,7 @@ export class CustomerAccessService {
     const previewVersion = confirm ? string(body.previewVersion, 'versão da prévia', 64) : null;
     const { companyId } = actor;
     return withBillingConflictRetry(() => this.db.$transaction(async tx => {
+      if (confirm) await resourceLock(tx, companyId);
       if (!await this.directoryMember(tx, actor)) throw new ForbiddenException('A mesclagem exige gestão de todas as unidades.');
       if (confirm) {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${companyId + ':customer-merge'}, 0))::text`;

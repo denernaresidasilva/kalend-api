@@ -403,3 +403,47 @@ it('rolls back administrative audit and unit mutation on a post-update database 
   expect(await db.administrativeAudit.count({where:{companyId:f.company.id,entityId:f.draft.id}})).toBe(0);
  }finally{await pool.query('DROP TRIGGER qa_unit_fault ON "BusinessUnit"; DROP FUNCTION kalend_qa_unit_fault()');}
 });
+
+it('applies merged customer occupancy across active units without exposing or moving the origin booking', async () => {
+ await attest();
+ const active = await units.state(f.actor, f.draft.id, state());
+ const branch = { ...f.actor, unitId: active.id };
+ const bookingService = new BookingsService(db as never, rights);
+ const crm = new CustomerAccessService(db as never, rights);
+ const anotherUser = await db.user.create({ data: { name: 'QA', email: randomUUID()+'@qa.invalid', passwordHash: 'unused' } });
+ const anotherMember = await db.membership.create({ data: { companyId: f.company.id, userId: anotherUser.id, role: 'PROFESSIONAL' } });
+ const windows = Array.from({ length: 7 }, (_, weekday) => ({ weekday, startMinute: 0, endMinute: 1440 }));
+ const [mainProfessional, branchProfessional] = await Promise.all([f.member, anotherMember].map(member =>
+  db.professionalProfile.create({ data: {
+   companyId: f.company.id, membershipId: member.id, displayName: 'Profissional QA', availability: { create: windows },
+  } }),
+ ));
+ const service = await db.service.create({ data: {
+  companyId: f.company.id, name: 'Agendamento QA', priceCents: 1000, durationMinutes: 30,
+  professionalLinks: { create: [mainProfessional, branchProfessional].map(row => ({ professionalId: row.id })) },
+ } });
+ await units.setCatalog(f.actor, active.id, { kind: 'SERVICE', recordId: service.id, enabled: true, expectedAssigned: false });
+ await units.setCatalog(f.actor, active.id, { kind: 'PROFESSIONAL', recordId: branchProfessional.id, enabled: true, expectedAssigned: false });
+ await bookingService.setAvailability(f.company.id, branchProfessional.id, { windows }, active.id, branch);
+ const [primary, secondary] = await Promise.all(['Principal QA', 'Secundário QA'].map(name =>
+  db.customerProfile.create({ data: { companyId: f.company.id, name, email: randomUUID()+'@qa.invalid' } }),
+ ));
+ const day = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+ const internal = {
+  idempotencyKey: randomUUID(), customerId: primary.id, serviceId: service.id,
+  professionalId: mainProfessional.id, startsLocal: day+'T12:00', customerAgreed: true,
+ };
+ const reserved = await bookingService.requestInternal(f.actor, internal);
+ const pair = { primaryId: primary.id, secondaryId: secondary.id };
+ const preview = await crm.mergeCustomers(f.actor, pair, false);
+ if (!('previewVersion' in preview)) throw Error('Expected merge preview');
+ await crm.mergeCustomers(f.actor, { ...pair, previewVersion: preview.previewVersion }, true);
+ await expect(bookingService.requestInternal(branch, {
+  ...internal, idempotencyKey: randomUUID(), customerId: secondary.id,
+  professionalId: branchProfessional.id, startsLocal: day+'T12:15',
+ })).rejects.toThrow('indisponível');
+ await expect(bookingService.cancel(f.company.id, reserved.id, f.actor.userId, 'Cancelamento QA', active.id)).rejects.toMatchObject({ status: 404 });
+ expect(await db.bookingRequest.findUniqueOrThrow({ where: { id: reserved.id } })).toMatchObject({
+  unitId: null, customerId: primary.id, status: 'CONFIRMED',
+ });
+});

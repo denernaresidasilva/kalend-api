@@ -1,3 +1,4 @@
+import { assertBookingIntervalFree, canonicalBookingCustomer } from './booking-conflicts.js';
 import { assertCouponUses, couponCode, couponDiscount, lockCoupon } from '../operations/coupon-domain.js';
 import {bindCreatedService,bindCreatedProfessional} from '../units/created-catalog.js';
 import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
@@ -26,7 +27,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { retryableBillingConflict, withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import { EntitlementsService } from '../billing/entitlements.service.js';
-import { assertAvailability, assertItemsDoNotOverlap, assertNoOverlap, assertNoScheduleOverlap, localMinuteToUtc, parseInstant, wallClock } from './booking-domain.js';
+import { assertAvailability, assertItemsDoNotOverlap, assertNoScheduleOverlap, localMinuteToUtc, parseInstant, wallClock } from './booking-domain.js';
 import { companyLocalInstant } from '../common/company-local-time.js';
 import { assertNoScheduleBlock, scheduleBlockWindow } from './schedule-blocks.js';
 import { integer, object, string, uuid } from '../common/validation.js';
@@ -277,17 +278,15 @@ export class BookingsService {
     customerId: string,
     profiles: RequestedItem[],
   ) {
+    const canonicalId = await canonicalBookingCustomer(tx, companyId, customerId);
     const lockKeys = [
       ...new Set(profiles.map((item) => `${companyId}:professional:${item.professionalId}`)),
-      `${companyId}:customer:${customerId}`,
+      `${companyId}:customer:${canonicalId}`,
     ].sort();
     for (const lockKey of lockKeys) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
     for (const item of profiles) {
       await assertResources(tx,companyId,item,[],unitId);
-      const conflicts = await tx.bookingRequestItem.findMany({ where: { companyId, professionalId: item.professionalId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
-      assertNoOverlap(item.startsAt, item.endsAt, conflicts);
-      const customerConflicts = await tx.bookingRequestItem.findMany({ where: { companyId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { customerId, OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
-      assertNoOverlap(item.startsAt, item.endsAt, customerConflicts);
+      await assertBookingIntervalFree(tx, companyId, canonicalId, item);
     }
   }
 
@@ -380,9 +379,10 @@ export class BookingsService {
             throw new ConflictException('A reserva do cupom expirou. Solicite um novo agendamento.');
           await assertCouponUses(tx, companyId, request.coupon, { bookingId: request.id });
         }
+        const canonicalId = await canonicalBookingCustomer(tx, companyId, request.customerId);
         const lockKeys = [
           ...new Set(request.items.map((item) => `${companyId}:professional:${item.professionalId}`)),
-          `${companyId}:customer:${request.customerId}`,
+          `${companyId}:customer:${canonicalId}`,
         ].sort();
         for (const lockKey of lockKeys) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
         for (const item of request.items) {
@@ -393,10 +393,7 @@ export class BookingsService {
           if (!professional) throw new ConflictException('O profissional não está mais disponível.');
           const company = await tx.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
           assertAvailability(item.startsAt, item.durationMinutes, company.timezone, await tx.professionalAvailability.findMany({ where: { companyId,unitId, professionalId: item.professionalId, active: true }, select: { weekday: true, startMinute: true, endMinute: true } }));
-          const conflicts = await tx.bookingRequestItem.findMany({ where: { id: { notIn: request.items.map((value) => value.id) }, companyId, professionalId: item.professionalId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
-          assertNoOverlap(item.startsAt, item.endsAt, conflicts);
-          const customerConflicts = await tx.bookingRequestItem.findMany({ where: { id: { notIn: request.items.map((value) => value.id) }, companyId, startsAt: { lt: item.endsAt }, endsAt: { gt: item.startsAt }, request: { id: { not: requestId }, customerId: request.customerId, OR: [{ status: 'CONFIRMED' }, { status: 'REQUESTED', holdExpiresAt: { gt: new Date() } }] } }, select: { startsAt: true, endsAt: true } });
-          assertNoOverlap(item.startsAt, item.endsAt, customerConflicts);
+          await assertBookingIntervalFree(tx, companyId, canonicalId, item, request.id);
         }
       }
       if(decision==='CONFIRMED')await reserveResources(tx,companyId,requestId);
