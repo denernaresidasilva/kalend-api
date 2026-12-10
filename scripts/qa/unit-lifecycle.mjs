@@ -194,6 +194,15 @@ export async function runUnitLifecycleSmoke(root){
   results.push({case:'CRM_DUPLICATE_PREVIEW_CONFIRMATION_AND_CANONICAL_SEARCH',status:'PASS'});
   await call('POST','/booking/customers/'+couponCustomer.id+'/invitation',{},'main',409);
   results.push({case:'CRM_MERGE_DISCLOSES_AND_DISALLOWS_SECONDARY_INVITATIONS',status:'PASS'});
+  await page.goto(identity.web+'/conta/configuracoes/agenda');
+  await page.getByText('Agenda · Confirmações e comparecimento',{exact:true}).click();
+  await page.getByLabel('Cliente do histórico',{exact:true}).selectOption(customer.id);
+  const originBooking=page.locator('article').filter({has:page.getByRole('heading',{
+   name:'Agendamento '+discountedBooking.id.slice(0,8).toUpperCase(),exact:true,
+  })});
+  await expect(originBooking.getByText('Cadastro de origem · Contato secundário fictício atualizado QA',{exact:true})).toBeVisible();
+  results.push({case:'CRM_MERGED_BOOKING_HISTORY_DISPLAYS_ORIGINAL_PROFILE',status:'PASS'});
+
 
 
   const rewardSale=await call('POST','/operations/sales',{customerId:customer.id,idempotencyKey:randomUUID()});

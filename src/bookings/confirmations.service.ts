@@ -1,3 +1,4 @@
+import { bookingCustomerGroup, canonicalBookingCustomer } from './booking-conflicts.js';
 import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import { unitScope } from '../units/unit-domain.js';
 import {
@@ -293,10 +294,12 @@ export class ConfirmationsService {
       }))
     )
       throw new NotFoundException();
+    const canonicalId = await canonicalBookingCustomer(this.db, actor.companyId, customerId);
     const requests = await this.db.bookingRequest.findMany({
-      where: { companyId: actor.companyId, ...unitScope(actor), customerId },
+      where: { companyId: actor.companyId, ...unitScope(actor), OR: bookingCustomerGroup(actor.companyId, canonicalId) },
       select: {
         id: true,
+        customer: { select: { id: true, name: true } },
         status: true,
         createdAt: true,
         items: {

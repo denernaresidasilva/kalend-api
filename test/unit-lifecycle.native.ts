@@ -1,3 +1,4 @@
+import { ConfirmationsService } from "../src/bookings/confirmations.service.js";
 import { CustomerAccessService } from '../src/bookings/customer-access.service.js';
 import { CampaignsService } from '../src/campaigns/campaigns.service.js';
 import { ResourcesService } from '../src/resources/resources.service.js';
@@ -443,6 +444,24 @@ it('applies merged customer occupancy across active units without exposing or mo
   professionalId: branchProfessional.id, startsLocal: day+'T12:15',
  })).rejects.toThrow('indisponível');
  await expect(bookingService.cancel(f.company.id, reserved.id, f.actor.userId, 'Cancelamento QA', active.id)).rejects.toMatchObject({ status: 404 });
+ const branchBooking = await bookingService.requestInternal(branch, {
+  ...internal, idempotencyKey: randomUUID(), customerId: secondary.id,
+  professionalId: branchProfessional.id, startsLocal: day+'T12:30',
+ });
+ const history = new ConfirmationsService(db as never, ops, rights);
+ const mainView = await history.history(f.actor, secondary.id);
+ expect(mainView.requests.map(row => ({ id: row.id, origin: row.customer.id }))).toEqual([
+  { id: reserved.id, origin: primary.id },
+ ]);
+ const branchView = await history.history(branch, primary.id);
+ expect(branchView.requests.map(row => ({ id: row.id, origin: row.customer.id }))).toEqual([
+  { id: branchBooking.id, origin: secondary.id },
+ ]);
+ const foreign = await fixture();
+ await expect(history.history(foreign.actor, primary.id)).rejects.toMatchObject({ status: 404 });
+ await expect(history.history({
+  companyId: f.company.id, userId: anotherUser.id, membershipId: anotherMember.id, role: 'PROFESSIONAL',
+ }, primary.id)).rejects.toMatchObject({ status: 403 });
  expect(await db.bookingRequest.findUniqueOrThrow({ where: { id: reserved.id } })).toMatchObject({
   unitId: null, customerId: primary.id, status: 'CONFIRMED',
  });

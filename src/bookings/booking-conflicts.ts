@@ -13,6 +13,13 @@ export async function canonicalBookingCustomer(
   return merge?.primaryId ?? customerId;
 }
 
+export function bookingCustomerGroup(companyId: string, canonicalId: string): Prisma.BookingRequestWhereInput[] {
+  return [
+    { customerId: canonicalId },
+    { customer: { mergedInto: { companyId, primaryId: canonicalId } } },
+  ];
+}
+
 // A group affects availability only. Callers keep using the original profile
 // for permissions, benefits, contacts and persisted booking ownership.
 export async function assertBookingIntervalFree(
@@ -36,8 +43,7 @@ export async function assertBookingIntervalFree(
       },
       OR: [
         { professionalId: item.professionalId },
-        { request: { customerId: canonicalId } },
-        { request: { customer: { mergedInto: { companyId, primaryId: canonicalId } } } },
+        { request: { OR: bookingCustomerGroup(companyId, canonicalId) } },
       ],
     },
     select: { id: true },

@@ -504,6 +504,14 @@ it('blocks overlapping agenda intervals across merged profiles and professionals
   await bookings.decide(a.id, later.id, 'CONFIRMED');
   const secondary = await db.bookingRequest.findUniqueOrThrow({ where: { id: later.id }, include: { items: true } });
   const owner = await mergeForAgenda(primary.customerId, secondary.customerId);
+  const account = await db.user.create({ data: { name: 'Conta QA', email: primaryInput.customer.email, passwordHash: 'unused' } });
+  await db.membership.create({ data: { companyId: a.id, userId: account.id, role: 'CLIENT' } });
+  await db.customerProfile.update({ where: { id: primary.customerId }, data: { userId: account.id } });
+  await expect(bookings.request(a.slug, {
+    ...payload(a, a.profiles[0], 90), customer: primaryInput.customer,
+  })).rejects.toMatchObject({ status: 403, response: expect.objectContaining({ code: 'CUSTOMER_LOGIN_REQUIRED' }) });
+  expect((await clients.mine(a.id, account.id)).requests.map(row => row.id)).toEqual([reserved.id]);
+
 
   const overlap = { ...payload(a, a.profiles[1], 15), customer: secondaryInput.customer };
   await expect(bookings.request(a.slug, overlap)).rejects.toThrow('indisponível');
