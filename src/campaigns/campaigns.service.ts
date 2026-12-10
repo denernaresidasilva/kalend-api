@@ -21,7 +21,7 @@ import { assertCapabilities } from '../auth/capabilities.js';
 import { administrativeAudit } from '../common/administrative-audit.js';
 import { reportPeriod } from '../common/report-period.js';
 import { exactInteger } from '../common/exact-integer.js';
-import { publicOrigin } from '../common/public-origin.js';
+import { publicWebOrigin } from '../common/public-origin.js';
 import { object, string, uuid } from '../common/validation.js';
 import { CAMPAIGN_FEATURE, tag } from './attribution.js';
 @Injectable()
@@ -252,7 +252,7 @@ export class CampaignsService {
               select: { slug: true },
             })
           : null;
-        const origin = publicOrigin(process.env.BILLING_PUBLIC_WEB_URL);
+        const origin = publicWebOrigin();
         return {
           entitled: true,
           period,

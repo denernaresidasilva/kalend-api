@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { EntitlementsService } from '../billing/entitlements.service.js';
 import type { Operator } from '../operations/operations.service.js';
 import { administrativeAudit } from '../common/administrative-audit.js';
+import { publicWebOrigin } from '../common/public-origin.js';
 import {
   publicOrigin,
   widgetDefaults,
@@ -26,7 +27,7 @@ export class WidgetService {
     private readonly entitlements: EntitlementsService,
   ) {}
   private urls(slug: string) {
-    const web = publicOrigin(process.env.BILLING_PUBLIC_WEB_URL),
+    const web = publicWebOrigin(),
       api = publicOrigin(process.env.BILLING_PUBLIC_API_URL);
     return {
       bookingUrl: web + '/agendar/' + widgetSlug(slug),

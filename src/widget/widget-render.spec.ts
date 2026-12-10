@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { publicWebOrigin } from '../common/public-origin.js';
 import {
   widgetInput,
   widgetScript,
@@ -6,6 +7,18 @@ import {
   widgetSlug,
 } from './widget-render.js';
 describe('public widget boundaries', () => {
+  it('uses the trusted Web DEV origin only for the matching API DEV without explicit configuration', () => {
+    const env = {
+      BILLING_PUBLIC_API_URL: 'https://api-dev.kalend.tech',
+      AUTH_ALLOWED_ORIGINS: 'https://dev.kalend.tech',
+    };
+    expect(publicWebOrigin(env)).toBe('https://dev.kalend.tech');
+    expect(publicWebOrigin({ ...env, BILLING_PUBLIC_WEB_URL: 'https://web.example.test' }))
+      .toBe('https://web.example.test');
+    expect(() => publicWebOrigin({ ...env, BILLING_PUBLIC_WEB_URL: '' })).toThrow();
+    expect(() => publicWebOrigin({ ...env, BILLING_PUBLIC_API_URL: 'https://api.kalend.tech' })).toThrow();
+    expect(() => publicWebOrigin({ ...env, AUTH_ALLOWED_ORIGINS: 'https://dev.kalend.tech.example.test' })).toThrow();
+  });
   it('keeps public booking targets on an explicit HTTPS origin', () => {
     for (const value of [
       'http://localhost',
