@@ -157,7 +157,8 @@ export async function runUnitLifecycleSmoke(root){
   const quoted=await quote.json();
   await expect(page.getByText(/^Desconto do cupom:/)).toBeVisible();
   await page.getByLabel('Nome completo',{exact:true}).fill('Cliente fictício cupom QA');
-  await page.getByLabel('E-mail',{exact:true}).fill('qa-coupon+'+randomUUID()+'@qa.invalid');
+  const couponCustomerEmail='qa-coupon+'+randomUUID()+'@qa.invalid';
+  await page.getByLabel('E-mail',{exact:true}).fill(couponCustomerEmail);
   await page.getByLabel('WhatsApp',{exact:true}).fill('+55119'+String(randomInt(10000000,99999999)));
   await page.locator('input[name=terms]').check();
   const submittedCoupon=expectResponse(page,r=>r.url().endsWith('/requests')&&r.request().method()==='POST');
@@ -171,12 +172,16 @@ export async function runUnitLifecycleSmoke(root){
   const discountedSale=await call('POST','/operations/sales',{bookingRequestId:discountedBooking.id,idempotencyKey:randomUUID()});
   if(discountedSale.totalCents!==quoted.totalCents||discountedBooking.couponDiscountCents!==quoted.discountCents)throw Error('LIFECYCLE_COUPON_PRICE_NOT_PRESERVED');
   results.push({case:'PUBLIC_COUPON_QUOTE_REQUEST_AND_POS_KEEP_THE_SAME_PRICE',status:'PASS'});
+  const couponCustomer=(await call('POST','/booking/customers/directory',{search:couponCustomerEmail})).customers[0];
+  if(couponCustomer?.email!==couponCustomerEmail)throw Error('LIFECYCLE_MERGE_SECONDARY_REQUIRED');
+  await call('POST','/booking/customers/'+couponCustomer.id+'/invitation',{});
   await page.goto(identity.web+'/conta/clientes');
   await page.getByRole('button',{name:'Buscar possíveis duplicados de '+updatedName,exact:true}).click();
   await page.getByLabel('Nome, e-mail ou telefone',{exact:true}).fill('Cliente fictício cupom QA');
   await page.getByRole('button',{name:'Buscar clientes',exact:true}).click();
   await page.getByRole('button',{name:'Usar Cliente fictício cupom QA como secundário',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Prévia da mesclagem',exact:true})).toBeVisible();
+  await expect(page.getByText('O convite de acesso pendente do cadastro secundário será revogado.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Confirmar mesclagem',exact:true}).click();
   await expect(page.getByText('Cadastros reunidos no CRM.',{exact:true})).toBeVisible();
   await page.getByText('Cadastros reunidos (1)',{exact:true}).click();
@@ -187,6 +192,8 @@ export async function runUnitLifecycleSmoke(root){
   await secondaryContact.getByRole('button',{name:'Salvar cadastro',exact:true}).click();
   await expect(page.getByRole('listitem').filter({hasText:'Contato secundário fictício atualizado QA'})).toBeVisible();
   results.push({case:'CRM_DUPLICATE_PREVIEW_CONFIRMATION_AND_CANONICAL_SEARCH',status:'PASS'});
+  await call('POST','/booking/customers/'+couponCustomer.id+'/invitation',{},'main',409);
+  results.push({case:'CRM_MERGE_DISCLOSES_AND_DISALLOWS_SECONDARY_INVITATIONS',status:'PASS'});
 
 
   const rewardSale=await call('POST','/operations/sales',{customerId:customer.id,idempotencyKey:randomUUID()});

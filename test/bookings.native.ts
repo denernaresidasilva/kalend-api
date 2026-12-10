@@ -456,3 +456,30 @@ it('groups duplicate CRM identities without modifying historical records, consen
   await expect(db.customerProfileMerge.delete({where:{companyId_secondaryId:{companyId:a.id,secondaryId:secondary.id}}})).rejects.toThrow();
   await expect(db.customerProfileMerge.create({data:{companyId:a.id,secondaryId:another.id,primaryId:foreign.id,actorId:owner.userId}})).rejects.toThrow();
 });
+
+it('allows either customer merge or concurrent activation without binding a merged secondary', async () => {
+  const owner = { companyId: a.id, userId: a.members[0].userId, membershipId: a.members[0].id, role: 'OWNER' };
+  const { customer, body } = await activationFixture();
+  const primary = await db.customerProfile.create({ data: { companyId: a.id, name: 'Cadastro principal QA' } });
+  const pair = { primaryId: primary.id, secondaryId: customer.id };
+  const preview = await clients.mergeCustomers(owner, pair, false);
+  if (!('previewVersion' in preview)) throw Error('Expected merge preview');
+  const [merge, activation] = await Promise.allSettled([
+    clients.mergeCustomers(owner, { ...pair, previewVersion: preview.previewVersion }, true),
+    clients.activate(body),
+  ]);
+  const stored = await db.customerProfile.findUniqueOrThrow({
+    where: { id_companyId: { id: customer.id, companyId: a.id } },
+    include: { mergedInto: true },
+  });
+  expect([merge, activation].filter(result => result.status === 'fulfilled')).toHaveLength(1);
+  if (merge.status === 'fulfilled') {
+    expect(stored.userId).toBeNull();
+    expect(stored.mergedInto?.primaryId).toBe(primary.id);
+    expect(await db.user.count({ where: { email: body.email } })).toBe(0);
+  } else {
+    expect(stored.mergedInto).toBeNull();
+    const activatedUser = await db.user.findUniqueOrThrow({ where: { email: body.email } });
+    expect(stored.userId).toBe(activatedUser.id);
+  }
+});
