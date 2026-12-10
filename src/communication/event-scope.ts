@@ -1,13 +1,14 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { qaRuntimeEnvironment, requireQaCommunicationAllowlist } from './qa-policy.js';
+import { quarantinedQaCompanyIds, qaRuntimeEnvironment, requireQaCommunicationAllowlist } from './qa-policy.js';
 
 // The simulator stamps this namespace in the SAME transaction as the domain fact.
 // Malformed QA namespaces are quarantined from commercial processing as well.
 const simulation = 'QA_SIMULATION';
 const test = 'QA_COMMUNICATION_TEST';
 export function communicationEventScope(qaMode = false, requested?: string[]) {
-  const simulationEnabled = qaRuntimeEnvironment() === 'DEV' &&
+  const environment = qaRuntimeEnvironment();
+  const simulationEnabled = environment === 'DEV' &&
     process.env.COMMERCIAL_QA_SIMULATION_ENABLED === 'true';
   if (qaMode) {
     const allowed = requireQaCommunicationAllowlist().companyIds;
@@ -29,6 +30,11 @@ export function communicationEventScope(qaMode = false, requested?: string[]) {
           OR (${simulationEnabled} AND ("businessKey" LIKE ${`${simulation}:%`} OR variables->>'source' = ${simulation})))`,
     };
   }
+  // Keep ordinary operational events from designated QA tenants out of the
+  // commercial worker even while the QA worker is disabled.
+  const qaCompanies = environment === 'DEV' || environment === 'STAGING'
+    ? quarantinedQaCompanyIds()
+    : [];
   return {
     where: { AND: [
       { NOT: { OR: [
@@ -40,10 +46,15 @@ export function communicationEventScope(qaMode = false, requested?: string[]) {
         { variables: { path: ['source'], equals: Prisma.AnyNull } },
         { NOT: { variables: { path: ['source'], equals: simulation } } },
       ] },
+      ...(qaCompanies.length ? [{ OR: [
+        { companyId: null },
+        { companyId: { notIn: qaCompanies } },
+      ] }] : []),
       ...(requested ? [{ companyId: { in: requested } }] : []),
     ] } satisfies Prisma.GlobalCommunicationOutboxWhereInput,
     sql: Prisma.sql`AND event <> ${test} AND "businessKey" NOT LIKE ${`${simulation}%`}
       AND "businessKey" NOT LIKE ${`${test}%`} AND COALESCE(variables->>'source', '') <> ${simulation}
+      ${qaCompanies.length ? Prisma.sql`AND ("companyId" IS NULL OR "companyId" NOT IN (${Prisma.join(qaCompanies.map(id => Prisma.sql`${id}::uuid`))}))` : Prisma.empty}
       ${requested ? Prisma.sql`AND "companyId" IN (${requested.length ? Prisma.join(requested) : Prisma.sql`NULL`})` : Prisma.empty}`,
   };
 }

@@ -62,6 +62,7 @@ describe('QA communication environment, company and recipient policy', () => {
     expect(allowedRecipient('WHATSAPP', '+5512996015129', 'USER', allowlist)).toBe(true);
     expect(allowedRecipient('WHATSAPP', '+5512988888888', 'USER', allowlist)).toBe(false);
     expect(allowedRecipient('PUSH', pushId, pushId, allowlist)).toBe(true);
+    expect(allowedRecipient('PUSH', pushId, pushId, { ...allowlist, pushSubscriptionIds: [] })).toBe(false);
     expect(allowedRecipient('PUSH', userId, userId, allowlist)).toBe(false);
   });
 });

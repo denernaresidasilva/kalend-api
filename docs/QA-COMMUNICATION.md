@@ -14,6 +14,7 @@ Configure somente no backend DEV ou STAGING. A lista é extensível e os valores
 
 - `QA_COMMUNICATION_ENABLED=true`
 - `QA_COMMUNICATION_COMPANY_IDS=<UUID QA 1,UUID QA 2>`
+- `QA_COMMUNICATION_QUARANTINED_COMPANY_IDS=<UUIDs das empresas exclusivamente QA>` em DEV/STAGING. Só entram na quarentena UUIDs da lista de empresas QA. Eventos comuns dessas empresas são retidos no Outbox para análise, inclusive com o worker QA desligado. O worker QA continua consumindo apenas origens de teste ou simulação reconhecidas. Use empresas descartáveis e mantenha a quarentena enquanto houver filas de teste nessas empresas.
 - `QA_COMMUNICATION_EMAIL_ALLOWLIST=<e-mail controlado 1,e-mail controlado 2>`
 - `QA_COMMUNICATION_PHONE_ALLOWLIST=<telefone controlado 1,telefone controlado 2>`
 - `QA_COMMUNICATION_PUSH_SUBSCRIPTION_IDS=<UUID de device QA,...>` (opcional; quando presente, restringe os devices)
@@ -24,7 +25,9 @@ O corpo de mensagem e template são fixos. Provider deve ser GLOBAL, ativo e com
 
 ## Execução manual
 
-O worker QA reutiliza temporal, ingestão, expansão, resolução de templates, claim, transportes e retry do engine comercial, aplicando filtro SQL por `QA_COMMUNICATION_COMPANY_IDS`. Processa até 5 eventos e até 20 deliveries por execução one-shot. Ingestão e trial-expiring também são limitados às companies QA. Destinatário fora da allowlist vira `UNSENDABLE` e nunca chega ao provider. Push fica limitado a subscriptions autorizadas para o mesmo user/company. Evolution só pode enviar se a conexão global real for a instância DEV esperada; ambiente STAGING não envia WhatsApp até existir suporte explícito.
+O worker QA usa ingestão, expansão, resolução de templates, claim, transportes e retry do engine comercial com filtro SQL por `QA_COMMUNICATION_COMPANY_IDS`. Processa até 5 eventos e 20 entregas por execução. Destinatários fora da lista são bloqueados antes do transporte. Push exige ID de dispositivo explícito na lista e autorização para o usuário e a empresa. QA exige provedor cadastrado como SANDBOX na criação, expansão e envio. Evolution exige ainda a instância DEV esperada. STAGING permanece sem envio por Evolution.
+
+A quarentena cobre a fila compartilhada. Jornadas que chamam serviços diretamente, como recuperação de senha ou convites, exigem validação independente do destino antes de qualquer teste de envio. No cluster efêmero, o SMTP captura localmente. Nos testes automatizados do worker, os transportes são substituídos por mocks. Esses resultados comprovam geração, fila e simulação conforme o caso. Aceite sandbox e entrega externa exigem evidência própria.
 
 Antes de processar, use o diagnóstico somente leitura:
 

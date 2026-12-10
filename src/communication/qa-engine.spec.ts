@@ -81,6 +81,32 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('QA communication intent', () => {
+  it('rejects a production provider before persisting a QA intent', async () => {
+    const { engine, db } = qaFixture();
+    db.globalCommunicationProvider.findUnique.mockResolvedValue({
+      provider: 'SMTP', scope: 'GLOBAL', enabled: true,
+      environment: 'PRODUCTION', revision: 7,
+    });
+    await expect(engine.createQaIntent({
+      companyId, userId, channel: 'EMAIL', idempotencyKey,
+    }, 'super-admin')).rejects.toThrow('QA_PROVIDER_NOT_ALLOWED');
+    expect(db.globalCommunicationOutbox.create).not.toHaveBeenCalled();
+  });
+
+  it('quarantines ordinary events from QA companies in DEV even with the QA worker disabled', () => {
+    vi.stubEnv('QA_COMMUNICATION_ENABLED', 'false');
+    vi.stubEnv('QA_COMMUNICATION_QUARANTINED_COMPANY_IDS', companyId);
+    const scope = communicationEventScope();
+    expect(scope.where.AND).toContainEqual({
+      OR: [{ companyId: null }, { companyId: { notIn: [companyId] } }],
+    });
+    expect(scope.sql.text).toContain('"companyId" NOT IN');
+    expect(scope.sql.values).toContain(companyId);
+    vi.stubEnv('EVOLUTION_WEBHOOK_BASE_URL', 'https://api.kalend.tech');
+    vi.stubEnv('DATABASE_URL', 'postgresql://qa:unused@localhost:5432/kalend_prod');
+    expect(communicationEventScope().sql.values).not.toContain(companyId);
+  });
+
   it('creates one fixed QA intent and one delivery; repeating its key reuses both', async () => {
     const { engine, db, deliveries } = qaFixture();
     const input = { companyId, userId, channel: 'EMAIL', idempotencyKey };

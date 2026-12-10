@@ -69,6 +69,12 @@ function values(...items: (string | undefined)[]) {
   return [...new Set(items.flatMap((item) => item?.split(',') ?? []).map((s) => s.trim()).filter(Boolean))];
 }
 
+export function quarantinedQaCompanyIds(env: NodeJS.ProcessEnv = process.env) {
+  const allowed = values(env.QA_COMMUNICATION_COMPANY_IDS, env.QA_COMMUNICATION_COMPANY_ID);
+  return values(env.QA_COMMUNICATION_QUARANTINED_COMPANY_IDS)
+    .filter(id => uuidPattern.test(id) && allowed.includes(id));
+}
+
 function normalizeEmail(value?: string) {
   const normalized = value?.trim().toLowerCase();
   return normalized && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)
@@ -91,10 +97,7 @@ export function requireQaCommunicationAllowlist(
   )
     throw new ForbiddenException('QA_COMMUNICATION_DISABLED');
 
-  const companyIds = values(
-    env.QA_COMMUNICATION_COMPANY_IDS,
-    env.QA_COMMUNICATION_COMPANY_ID,
-  );
+  const companyIds = values(env.QA_COMMUNICATION_COMPANY_IDS, env.QA_COMMUNICATION_COMPANY_ID);
   if (!companyIds.length || companyIds.some((id) => !uuidPattern.test(id)))
     throw new ForbiddenException('QA_COMMUNICATION_SCOPE_NOT_CONFIGURED');
 
@@ -140,8 +143,7 @@ export function allowedRecipient(
     return allowlist.phones.includes(normalizeBrazilianPhone(recipient) ?? '');
   return (
     targetKey === recipient &&
-    (!allowlist.pushSubscriptionIds.length ||
-      allowlist.pushSubscriptionIds.includes(targetKey))
+    allowlist.pushSubscriptionIds.includes(targetKey)
   );
 }
 

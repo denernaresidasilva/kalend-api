@@ -58,6 +58,24 @@ describe('full worker QA isolation (ephemeral PostgreSQL, mocked transports)', (
     return new QaSimulationService(prisma as never).simulateFromCli({ companyId: qa, action: 'PAYMENT_PENDING', planId: plan, billingInterval: 'MONTHLY', idempotencyKey: 'fresh' });
   }
   async function qaEvent() { return prisma.globalCommunicationOutbox.findFirstOrThrow({ where: { companyId: qa, event: 'PAYMENT_PENDING' } }); }
+  it('quarantines an unmarked event from a QA company without stopping commercial delivery', async () => {
+    vi.stubEnv('QA_COMMUNICATION_ENABLED', 'false');
+    vi.stubEnv('QA_COMMUNICATION_QUARANTINED_COMPANY_IDS', `${qa},${commercial}`);
+    const events = await Promise.all([qa, commercial].map(companyId =>
+      prisma.globalCommunicationOutbox.create({ data: {
+        companyId, event: 'PAYMENT_PENDING', businessKey: randomUUID(), variables: { valor: '99' },
+      } }),
+    ));
+    await inbox.ingest();
+    await engine.run();
+    expect(await prisma.globalCommunicationOutbox.findUniqueOrThrow({ where: { id: events[0].id } }))
+      .toMatchObject({ notificationProcessedAt: null, expandedAt: null });
+    expect(await prisma.globalCommunicationDelivery.findFirst({ where: { outboxId: events[0].id } })).toBeNull();
+    expect(await prisma.globalCommunicationDelivery.findFirst({ where: { outboxId: events[1].id } }))
+      .toMatchObject({ status: 'ACCEPTED' });
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.anything(),
+      expect.objectContaining({ to: 'commercial@example.test' }));
+  });
   it('normal worker leaves a fresh QA fact untouched; QA ingests, expands, sends and repeats idempotently while commercial still works', async () => {
     await pending();
     await prisma.payment.create({ data: { companyId: commercial, planId: plan, gateway: 'STRIPE', environment: 'SANDBOX', amountCents: 9900, status: 'PENDING', creationState: 'CREATED' } });

@@ -179,7 +179,8 @@ export class CommunicationEngine {
     const providerRow = await this.db.globalCommunicationProvider.findUnique({
       where: { provider },
     });
-    if (!providerRow?.enabled || providerRow.scope !== 'GLOBAL')
+    if (!providerRow?.enabled || providerRow.scope !== 'GLOBAL' ||
+      providerRow.environment !== 'SANDBOX')
       throw new ForbiddenException('QA_PROVIDER_NOT_ALLOWED');
 
     let recipient: string;
@@ -192,9 +193,7 @@ export class CommunicationEngine {
     } else {
       const subscription = await this.db.globalPushSubscription.findFirst({
         where: {
-          ...(allowlist.pushSubscriptionIds.length
-            ? { id: { in: allowlist.pushSubscriptionIds } }
-            : {}),
+          id: { in: allowlist.pushSubscriptionIds },
           userId,
           scope: 'GLOBAL',
           provider: 'WEB_PUSH',
@@ -506,6 +505,10 @@ export class CommunicationEngine {
                 blocked.set(t.channel, 'PROVIDER_DISABLED');
                 continue;
               }
+              if (options.qaMode && cfg.environment !== 'SANDBOX') {
+                blocked.set(t.channel, 'QA_PROVIDER_NOT_ALLOWED');
+                continue;
+              }
               if (
                 options.qaMode &&
                 !isQaCompany(event.companyId, qaAllowlist!)
@@ -531,8 +534,7 @@ export class CommunicationEngine {
                             ? { companyId: event.companyId }
                             : {}),
                         }),
-                        ...(options.qaMode &&
-                        qaAllowlist!.pushSubscriptionIds.length
+                        ...(options.qaMode
                           ? { id: { in: qaAllowlist!.pushSubscriptionIds } }
                           : {}),
                       },
@@ -875,6 +877,7 @@ export class CommunicationEngine {
             !member ||
             !t?.enabled ||
             t.revision !== row.templateRevision ||
+            (qaMode && c.row.environment !== 'SANDBOX') ||
             (c.deliveryEnvironment !== row.environment &&
               !isLegacyDevDeliveryEnvironment(row.provider, row.environment)) ||
             c.row.revision !== row.configurationRevision
@@ -1133,9 +1136,7 @@ export class CommunicationEngine {
     });
     const pushSubscriptions = await this.db.globalPushSubscription.count({
       where: {
-        ...(allowlist.pushSubscriptionIds.length
-          ? { id: { in: allowlist.pushSubscriptionIds } }
-          : {}),
+        id: { in: allowlist.pushSubscriptionIds },
         userId: { in: owners.map((owner) => owner.userId) },
         scope: 'GLOBAL',
         provider: 'WEB_PUSH',
@@ -1214,9 +1215,7 @@ export class CommunicationEngine {
                   audience: 'COMPANY',
                   companyId: event.companyId,
                 }),
-                ...(allowlist.pushSubscriptionIds.length
-                  ? { id: { in: allowlist.pushSubscriptionIds } }
-                  : {}),
+                id: { in: allowlist.pushSubscriptionIds },
               },
               select: { id: true },
               take: 20,
