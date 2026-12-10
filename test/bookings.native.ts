@@ -399,6 +399,11 @@ it('groups duplicate CRM identities without modifying historical records, consen
   const consents = () => db.posMessageConsent.findMany({where:{companyId:a.id},orderBy:{id:'asc'}});
   const originalConsents = await consents();
   const pair = {primaryId:primary.id,secondaryId:secondary.id};
+  const invitation = await clients.issue(a.id,secondary.id,owner.userId);
+  const secondaryInvitation = () => db.customerActivation.findUniqueOrThrow({
+    where:{customerId_companyId:{customerId:secondary.id,companyId:a.id}},
+  });
+
   await expect(clients.mergeCustomers(other,pair,false)).rejects.toThrow('não encontrado');
   await expect(clients.mergeCustomers(owner,{...pair,secondaryId:foreign.id},false)).rejects.toThrow('não encontrado');
   await expect(clients.mergeCustomers(owner,{primaryId:secondary.id,secondaryId:primary.id},false)).rejects.toThrow('conta vinculada');
@@ -412,6 +417,7 @@ it('groups duplicate CRM identities without modifying historical records, consen
   const competingPair = {...pair,primaryId:another.id};
   const competing = await clients.mergeCustomers(owner,competingPair,false);
   if (!preview.secondary || !('previewVersion' in competing)) throw Error('Expected merge preview');
+  expect(preview.hasPendingInvitation).toBe(true);
   expect(preview.secondary._count).toMatchObject({requests:1,posSales:1});
   await pool.query(`CREATE FUNCTION crm_qa_abort_audit() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN IF NEW.action = 'CUSTOMER_PROFILES_MERGED' THEN RAISE EXCEPTION 'CRM_QA_AUDIT_FAILURE'; END IF; RETURN NEW; END $$;
@@ -419,6 +425,7 @@ it('groups duplicate CRM identities without modifying historical records, consen
   try {
     await expect(clients.mergeCustomers(owner,{...pair,previewVersion:preview.previewVersion},true)).rejects.toThrow('CRM_QA_AUDIT_FAILURE');
     expect(await db.customerProfileMerge.count({where:{companyId:a.id}})).toBe(0);
+    expect((await secondaryInvitation()).expiresAt).toEqual(invitation.expiresAt);
   } finally {
     await pool.query('DROP TRIGGER crm_qa_abort_audit ON "AdministrativeAudit"; DROP FUNCTION crm_qa_abort_audit()');
   }
@@ -432,13 +439,20 @@ it('groups duplicate CRM identities without modifying historical records, consen
   await expect(clients.mergeCustomers(owner,winningInput,true)).resolves.toMatchObject({merged:true});
   expect((await clients.directory(owner,{search:secondary.email})).customers.map(row=>row.id)).toEqual([winner.primaryId]);
   expect(await consents()).toEqual(originalConsents);
+  expect((await secondaryInvitation()).usedAt).toBeNull();
+  expect(+(await secondaryInvitation()).expiresAt).toBeLessThan(+invitation.expiresAt);
+  await expect(clients.issue(a.id,secondary.id,owner.userId)).rejects.toThrow('cadastro principal');
+  await expect(clients.activate({
+    token:invitation.token,email:secondary.email,password:qaPassword,termsAccepted:true,
+  })).rejects.toThrow('ativar o acesso');
+  await expect(db.customerProfile.update({where:{id:secondary.id},data:{userId:owner.userId}})).rejects.toThrow('cannot acquire an account');
   expect(await db.customerProfile.findUniqueOrThrow({where:{id:foreign.id}})).toEqual(foreign);
   expect(await db.bookingRequest.findUniqueOrThrow({where:{id:request.id}})).toEqual(booking);
   expect(await financial()).toEqual(originalFinancial);
   expect(originalFinancial.sale?.customerId).toBe(secondary.id);
   const audits = await db.administrativeAudit.findMany({where:{companyId:a.id,action:'CUSTOMER_PROFILES_MERGED'}});
   expect(audits).toHaveLength(1);
-  expect(audits[0]).toMatchObject({actorId:owner.userId,entityId:winner.primaryId,detail:{secondaryId:secondary.id}});
+  expect(audits[0]).toMatchObject({actorId:owner.userId,entityId:winner.primaryId,detail:{secondaryId:secondary.id,revokedInvitation:true}});
   await expect(db.customerProfileMerge.delete({where:{companyId_secondaryId:{companyId:a.id,secondaryId:secondary.id}}})).rejects.toThrow();
   await expect(db.customerProfileMerge.create({data:{companyId:a.id,secondaryId:another.id,primaryId:foreign.id,actorId:owner.userId}})).rejects.toThrow();
 });

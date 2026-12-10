@@ -25,8 +25,9 @@ export class CustomerAccessService {
     const token = randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 24 * 3600000);
     return withBillingConflictRetry(() => this.db.$transaction(async tx => {
-      const customer = await tx.customerProfile.findFirst({ where: { id: customerId, companyId } });
+      const customer = await tx.customerProfile.findFirst({ where: { id: customerId, companyId }, include: { mergedInto: true } });
       if (!customer) throw new NotFoundException('Cliente não encontrado.');
+      if (customer.mergedInto) throw new ConflictException('Emita o convite pelo cadastro principal.');
       if (!customer.email) throw new BadRequestException('O cliente precisa informar um e-mail para ativar o acesso.');
       if (customer.userId) throw new ConflictException('O cliente já possui acesso ativado.');
       await tx.customerActivation.upsert({
@@ -47,15 +48,15 @@ export class CustomerAccessService {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof body.password !== 'string' || body.password.length < 8 || Buffer.byteLength(body.password) > 72) throw invalid();
     const tokenHash = hash(token);
     // Validate the capability before expensive bcrypt work; no account lookup by arbitrary email.
-    const invitation = await this.db.customerActivation.findUnique({ where: { tokenHash }, include: { customer: true } });
-    if (!invitation || invitation.usedAt || invitation.expiresAt <= new Date() || invitation.customer.userId || invitation.customer.email !== email) throw invalid();
+    const invitation = await this.db.customerActivation.findUnique({ where: { tokenHash }, include: { customer: { include: { mergedInto: true } } } });
+    if (!invitation || invitation.usedAt || invitation.expiresAt <= new Date() || invitation.customer.userId || invitation.customer.mergedInto || invitation.customer.email !== email) throw invalid();
     const existing = await this.db.user.findUnique({ where: { email } });
     if (existing && (!existing.isActive || existing.isSuperAdmin || !await bcrypt.compare(body.password, existing.passwordHash))) throw invalid();
     const passwordHash = existing?.passwordHash ?? await bcrypt.hash(body.password, 12);
     return withBillingConflictRetry(() => this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "CustomerActivation" WHERE "tokenHash" = ${tokenHash} FOR UPDATE`;
-      const current = await tx.customerActivation.findUnique({ where: { tokenHash }, include: { customer: true } });
-      if (!current || current.usedAt || current.expiresAt <= new Date() || current.customer.userId || current.customer.email !== email) throw invalid();
+      const current = await tx.customerActivation.findUnique({ where: { tokenHash }, include: { customer: { include: { mergedInto: true } } } });
+      if (!current || current.usedAt || current.expiresAt <= new Date() || current.customer.userId || current.customer.mergedInto || current.customer.email !== email) throw invalid();
       const company = await tx.company.findUniqueOrThrow({ where: { id: current.companyId } });
       if (!company.isActive || !['ACTIVE', 'TRIAL'].includes(company.status)) throw invalid();
       await this.entitlements.current(current.companyId, tx);
@@ -152,9 +153,14 @@ export class CustomerAccessService {
       if (!await this.directoryMember(tx, actor)) throw new ForbiddenException('A mesclagem exige gestão de todas as unidades.');
       if (confirm) {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${companyId + ':customer-merge'}, 0))::text`;
+        await tx.$queryRaw`SELECT id FROM "CustomerActivation" WHERE "companyId" = ${companyId}::uuid AND "customerId" = ${secondaryId}::uuid FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM "CustomerProfile" WHERE "companyId" = ${companyId}::uuid AND id IN (${primaryId}::uuid, ${secondaryId}::uuid) ORDER BY id FOR UPDATE`;
       }
       const { primary, secondary } = await this.mergePair(tx, companyId, primaryId, secondaryId);
+      const invitation = await tx.customerActivation.findUnique({
+        where: { customerId_companyId: { customerId: secondaryId, companyId } },
+        select: { createdAt: true, usedAt: true, expiresAt: true },
+      });
       if (primary.mergedInto || secondary._count.mergedProfiles > 0)
         throw new ConflictException('Use um cadastro principal para reunir cadastros avulsos.');
       if (secondary.mergedInto && secondary.mergedInto.primaryId !== primaryId)
@@ -162,13 +168,18 @@ export class CustomerAccessService {
       if (secondary.userId && !secondary.mergedInto)
         throw new ConflictException('O cadastro secundário tem uma conta vinculada. Preserve a conta como cadastro principal.');
       const version = createHash('sha256').update(JSON.stringify([companyId, primaryId, secondaryId,
-        primary.updatedAt, secondary.updatedAt, primary.userId, secondary.userId, primary._count, secondary._count])).digest('hex');
-      if (!confirm) return { primary, secondary, previewVersion: version, alreadyMerged: !!secondary.mergedInto };
+        primary.updatedAt, secondary.updatedAt, primary.userId, secondary.userId, primary._count, secondary._count, invitation])).digest('hex');
+      if (!confirm) return { primary, secondary, previewVersion: version, alreadyMerged: !!secondary.mergedInto, hasPendingInvitation: !!invitation && !invitation.usedAt && invitation.expiresAt > new Date() };
       if (secondary.mergedInto) return { primaryId, secondaryId, merged: true };
       if (previewVersion !== version) throw new ConflictException('Os cadastros mudaram. Gere uma nova prévia.');
+      const confirmedAt = new Date();
+      const revokedInvitation = await tx.customerActivation.updateMany({
+        where: { companyId, customerId: secondaryId, usedAt: null, expiresAt: { gt: confirmedAt } },
+        data: { expiresAt: confirmedAt },
+      });
       await tx.customerProfileMerge.create({ data: { companyId, primaryId, secondaryId, actorId: actor.userId } });
       await administrativeAudit(tx, actor.userId, 'CUSTOMER_PROFILE', primaryId, 'CUSTOMER_PROFILES_MERGED', {
-        secondaryId, mode: 'ADMINISTRATIVE_GROUP',
+        secondaryId, mode: 'ADMINISTRATIVE_GROUP', revokedInvitation: revokedInvitation.count > 0,
       }, companyId);
       return { primaryId, secondaryId, merged: true };
     }, { isolationLevel: confirm ? 'Serializable' : 'RepeatableRead' }));

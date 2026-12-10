@@ -222,6 +222,11 @@ export async function runUnitLifecycleSmoke(root){
    const clientPage=await clientContext.newPage();
    await clientPage.addLocatorHandler(clientPage.locator('.k-push-prompt'),()=>clientPage.locator('.k-push-prompt').getByRole('button',{name:'Agora não',exact:true}).click());
    await clientPage.goto(identity.web+'/painel/cliente');
+   const deniedMerge=await clientContext.request.post(identity.api+'/booking/customers/merge/preview',{
+    headers:{Origin:identity.web,'X-Kalend-Unit':'main'},data:{primaryId:customer.id,secondaryId:randomUUID()},
+   });
+   if(deniedMerge.status()!==403)throw Error('LIFECYCLE_CLIENT_CRM_MERGE_ROLE_REQUIRED');
+   results.push({case:'CRM_MERGE_PREVIEW_DENIES_CUSTOMER_ROLE',status:'PASS'});
    const wallet=await clientContext.request.get(identity.api+'/operations/loyalty/card',{headers:{'X-Kalend-Unit':'main'}});
    const earned=wallet.ok()?(await wallet.json()).points:null;
    if(!Number.isSafeInteger(earned)||earned<1)throw Error('LIFECYCLE_CLIENT_MUST_EARN_REAL_LOYALTY_POINTS');
@@ -295,6 +300,11 @@ export async function runUnitLifecycleSmoke(root){
   const forbiddenState=await foreignContext.request.post(identity.api+'/units/'+active.id+'/state',{data:{active:false,expectedActive:true,expectedActivatedAt:active.activatedAt,reason:'IDOR fictício QA'}});
   if(forbiddenState.status()!==404)throw Error('LIFECYCLE_FOREIGN_UNIT_STATE_ALLOWED');
   const foreignStock=await foreignContext.request.get(identity.api+'/operations/inventory');if(!foreignStock.ok()||(await foreignStock.json()).products.some(row=>row.id===product.id))throw Error('LIFECYCLE_FOREIGN_STOCK_LEAK');
+  const foreignMerge=await foreignContext.request.post(identity.api+'/booking/customers/merge/preview',{
+   headers:{'X-Kalend-Unit':'main'},data:{primaryId:customer.id,secondaryId:randomUUID()},
+  });
+  if(foreignMerge.status()!==404)throw Error('LIFECYCLE_CROSS_COMPANY_CRM_MERGE_ALLOWED');
+  results.push({case:'CRM_MERGE_PREVIEW_DENIES_FOREIGN_COMPANY_PROFILE',status:'PASS'});
   results.push({case:'TENANT_B_REAL_WEB_SESSION_REFUSES_FOREIGN_UNIT_STATE_TRANSFER_AND_STOCK',status:'PASS'});
   writeFileSync(root+'/unit-lifecycle-fixture.private.json',JSON.stringify({companyId:before.selectedCompanyId,unitId:active.id,mainId:main.id,productId:product.id,activatedAt:active.activatedAt}),{mode:0o600});
   if(failures.length)throw Error('LIFECYCLE_PAGE_ERRORS');
