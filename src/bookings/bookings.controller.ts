@@ -112,6 +112,20 @@ export class TenantBookingsController {
     return this.customers.directory(operator(req), body);
   }
 
+  @Post('customers/merge/preview')
+  @UseGuards(CompanySettingsGuard)
+  @TenantRoles('OWNER', 'ADMIN')
+  previewCustomerMerge(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.customers.mergeCustomers(operator(req), body, false);
+  }
+
+  @Post('customers/merge')
+  @UseGuards(CompanySettingsGuard)
+  @TenantRoles('OWNER', 'ADMIN')
+  mergeCustomers(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.customers.mergeCustomers(operator(req), body, true);
+  }
+
   @Post('customers/directory/export')
   @UseGuards(CompanySettingsGuard)
   @TenantRoles('OWNER', 'ADMIN')

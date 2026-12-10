@@ -171,6 +171,18 @@ export async function runUnitLifecycleSmoke(root){
   const discountedSale=await call('POST','/operations/sales',{bookingRequestId:discountedBooking.id,idempotencyKey:randomUUID()});
   if(discountedSale.totalCents!==quoted.totalCents||discountedBooking.couponDiscountCents!==quoted.discountCents)throw Error('LIFECYCLE_COUPON_PRICE_NOT_PRESERVED');
   results.push({case:'PUBLIC_COUPON_QUOTE_REQUEST_AND_POS_KEEP_THE_SAME_PRICE',status:'PASS'});
+  await page.goto(identity.web+'/conta/clientes');
+  await page.getByRole('button',{name:'Buscar possíveis duplicados de '+updatedName,exact:true}).click();
+  await page.getByLabel('Nome, e-mail ou telefone',{exact:true}).fill('Cliente fictício cupom QA');
+  await page.getByRole('button',{name:'Buscar clientes',exact:true}).click();
+  await page.getByRole('button',{name:'Usar Cliente fictício cupom QA como secundário',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Prévia da mesclagem',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Confirmar mesclagem',exact:true}).click();
+  await expect(page.getByText('Cadastros reunidos no CRM.',{exact:true})).toBeVisible();
+  await page.getByText('Cadastros reunidos (1)',{exact:true}).click();
+  await expect(page.getByRole('listitem').filter({hasText:'Cliente fictício cupom QA'})).toBeVisible();
+  results.push({case:'CRM_DUPLICATE_PREVIEW_CONFIRMATION_AND_CANONICAL_SEARCH',status:'PASS'});
+
 
   const rewardSale=await call('POST','/operations/sales',{customerId:customer.id,idempotencyKey:randomUUID()});
   await call('POST','/operations/sales/'+rewardSale.id+'/lines',{serviceId:bookableService.id,professionalId:bookablePro.id});

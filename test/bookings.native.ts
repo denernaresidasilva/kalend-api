@@ -366,3 +366,65 @@ it('reserves opted-in public coupons once across concurrent booking and POS flow
   await expect(db.posSale.update({where:{id:sale.id},data:{couponId:next.id}})).rejects.toThrow('Booking already applies a public coupon');
   expect(await db.posReceipt.count({where:{companyId:a.id}})).toBe(0);
 });
+
+it('groups duplicate CRM identities without modifying historical records, consent or the global account', async () => {
+  const owner = { companyId: a.id, userId: a.members[0].userId, membershipId: a.members[0].id, role: 'OWNER' };
+  const other = { companyId: b.id, userId: b.members[0].userId, membershipId: b.members[0].id, role: 'OWNER' };
+  const primary = await db.customerProfile.create({data:{companyId:a.id,name:'Cliente QA',userId:owner.userId}});
+  const foreign = await db.customerProfile.create({data:{companyId:b.id,name:'Cliente QA',userId:owner.userId}});
+  const another = await db.customerProfile.create({data:{companyId:a.id,name:'Cadastro alternativo QA'}});
+  const request = await bookings.request(a.slug,payload());
+  await bookings.decide(a.id,request.id,'CONFIRMED');
+  const booking = await db.bookingRequest.findUniqueOrThrow({where:{id:request.id}});
+  const secondary = await db.customerProfile.findUniqueOrThrow({where:{id:booking.customerId}});
+  const ops = new OperationsService(db as never,new EntitlementsService(db as never));
+  const sale = await ops.openSale(owner,{bookingRequestId:booking.id,idempotencyKey:randomUUID()});
+  await db.posMessageConsent.createMany({data:[
+    {companyId:a.id,customerId:primary.id,actorId:owner.userId,email:false,marketing:false},
+    {companyId:a.id,customerId:secondary.id,actorId:owner.userId,email:true,marketing:true,emailSnapshot:secondary.email},
+  ]});
+  const consents = () => db.posMessageConsent.findMany({where:{companyId:a.id},orderBy:{id:'asc'}});
+  const originalConsents = await consents();
+  const pair = {primaryId:primary.id,secondaryId:secondary.id};
+  await expect(clients.mergeCustomers(other,pair,false)).rejects.toThrow('não encontrado');
+  await expect(clients.mergeCustomers(owner,{...pair,secondaryId:foreign.id},false)).rejects.toThrow('não encontrado');
+  await expect(clients.mergeCustomers(owner,{primaryId:secondary.id,secondaryId:primary.id},false)).rejects.toThrow('conta vinculada');
+  const staff = a.members[1];
+  await expect(clients.mergeCustomers({companyId:a.id,userId:staff.userId,membershipId:staff.id,role:staff.role},pair,false)).rejects.toThrow();
+  const stale = await clients.mergeCustomers(owner,pair,false);
+  if (!('previewVersion' in stale)) throw Error('Expected merge preview');
+  await db.customerProfile.update({where:{id:secondary.id},data:{updatedAt:new Date(+secondary.updatedAt+1000)}});
+  await expect(clients.mergeCustomers(owner,{...pair,previewVersion:stale.previewVersion},true)).rejects.toThrow('nova prévia');
+  const preview = await clients.mergeCustomers(owner,pair,false);
+  const competingPair = {...pair,primaryId:another.id};
+  const competing = await clients.mergeCustomers(owner,competingPair,false);
+  if (!preview.secondary || !('previewVersion' in competing)) throw Error('Expected merge preview');
+  expect(preview.secondary._count).toMatchObject({requests:1,posSales:1});
+  await pool.query(`CREATE FUNCTION crm_qa_abort_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.action = 'CUSTOMER_PROFILES_MERGED' THEN RAISE EXCEPTION 'CRM_QA_AUDIT_FAILURE'; END IF; RETURN NEW; END $$;
+    CREATE TRIGGER crm_qa_abort_audit BEFORE INSERT ON "AdministrativeAudit" FOR EACH ROW EXECUTE FUNCTION crm_qa_abort_audit();`);
+  try {
+    await expect(clients.mergeCustomers(owner,{...pair,previewVersion:preview.previewVersion},true)).rejects.toThrow('CRM_QA_AUDIT_FAILURE');
+    expect(await db.customerProfileMerge.count({where:{companyId:a.id}})).toBe(0);
+  } finally {
+    await pool.query('DROP TRIGGER crm_qa_abort_audit ON "AdministrativeAudit"; DROP FUNCTION crm_qa_abort_audit()');
+  }
+  const outcomes = await Promise.allSettled([
+    clients.mergeCustomers(owner,{...pair,previewVersion:preview.previewVersion},true),
+    clients.mergeCustomers(owner,{...competingPair,previewVersion:competing.previewVersion},true),
+  ]);
+  expect(outcomes.filter(result=>result.status==='fulfilled')).toHaveLength(1);
+  const winner = await db.customerProfileMerge.findFirstOrThrow({where:{companyId:a.id,secondaryId:secondary.id}});
+  const winningInput = winner.primaryId === primary.id ? {...pair,previewVersion:preview.previewVersion} : {...competingPair,previewVersion:competing.previewVersion};
+  await expect(clients.mergeCustomers(owner,winningInput,true)).resolves.toMatchObject({merged:true});
+  expect((await clients.directory(owner,{search:secondary.email})).customers.map(row=>row.id)).toEqual([winner.primaryId]);
+  expect(await consents()).toEqual(originalConsents);
+  expect(await db.customerProfile.findUniqueOrThrow({where:{id:foreign.id}})).toEqual(foreign);
+  expect(await db.bookingRequest.findUniqueOrThrow({where:{id:request.id}})).toEqual(booking);
+  expect((await db.posSale.findUniqueOrThrow({where:{id:sale.id}})).customerId).toBe(secondary.id);
+  const audits = await db.administrativeAudit.findMany({where:{companyId:a.id,action:'CUSTOMER_PROFILES_MERGED'}});
+  expect(audits).toHaveLength(1);
+  expect(audits[0]).toMatchObject({actorId:owner.userId,entityId:winner.primaryId,detail:{secondaryId:secondary.id}});
+  await expect(db.customerProfileMerge.delete({where:{companyId_secondaryId:{companyId:a.id,secondaryId:secondary.id}}})).rejects.toThrow();
+  await expect(db.customerProfileMerge.create({data:{companyId:a.id,secondaryId:another.id,primaryId:foreign.id,actorId:owner.userId}})).rejects.toThrow();
+});

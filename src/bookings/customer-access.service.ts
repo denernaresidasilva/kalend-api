@@ -110,16 +110,68 @@ export class CustomerAccessService {
     const search = body.search === '' || body.search === undefined ? '' : string(body.search, 'busca', 120);
     const cursor = body.cursor === undefined ? null : uuid(body.cursor);
     const { companyId } = actor;
+    const filter = this.directoryFilter(companyId, search);
     return this.db.$transaction(async tx => {
       const canEdit = await this.directoryMember(tx, actor);
       if (cursor && !await tx.customerProfile.findFirst({ where: { companyId, id: cursor }, select: { id: true } }))
         throw new BadRequestException('Cursor inválido.');
       const rows = await tx.customerProfile.findMany({
-        where: { ...this.directoryFilter(companyId, search), ...(cursor ? { id: { gt: cursor } } : {}) },
-        select: directoryFields, orderBy: { id: 'asc' }, take: 31,
+        where: {
+          companyId, mergedInto: null, ...(cursor ? { id: { gt: cursor } } : {}),
+          ...(filter.OR ? { OR: [...filter.OR, { mergedProfiles: { some: { secondary: filter } } }] } : {}),
+        },
+        select: {
+          ...directoryFields, _count: { select: { mergedProfiles: true } },
+          mergedProfiles: { orderBy: { createdAt: 'desc' }, take: 30, select: { secondary: { select: directoryFields } } },
+        },
+        orderBy: { id: 'asc' }, take: 31,
       });
       return { customers: rows.slice(0, 30), nextCursor: rows.length > 30 ? rows[29].id : null, canEdit };
     }, { isolationLevel: 'RepeatableRead' });
+  }
+
+  private async mergePair(tx: Prisma.TransactionClient, companyId: string, primaryId: string, secondaryId: string) {
+    if (primaryId === secondaryId) throw new BadRequestException('Selecione dois cadastros diferentes.');
+    const customers = await tx.customerProfile.findMany({
+      where: { companyId, id: { in: [primaryId, secondaryId] } },
+      select: { ...directoryFields, mergedInto: { select: { primaryId: true } }, _count: { select: { mergedProfiles: true, requests: true, posSales: true } } },
+    });
+    const primary = customers.find(customer => customer.id === primaryId);
+    const secondary = customers.find(customer => customer.id === secondaryId);
+    if (!primary || !secondary) throw new NotFoundException('Cadastro de cliente não encontrado.');
+    return { primary, secondary };
+  }
+
+  async mergeCustomers(actor: Operator, input: unknown, confirm: boolean) {
+    const body = object(input, confirm ? ['primaryId', 'secondaryId', 'previewVersion'] : ['primaryId', 'secondaryId']);
+    const primaryId = uuid(body.primaryId);
+    const secondaryId = uuid(body.secondaryId);
+    const previewVersion = confirm ? string(body.previewVersion, 'versão da prévia', 64) : null;
+    const { companyId } = actor;
+    return withBillingConflictRetry(() => this.db.$transaction(async tx => {
+      if (!await this.directoryMember(tx, actor)) throw new ForbiddenException('A mesclagem exige gestão de todas as unidades.');
+      if (confirm) {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${companyId + ':customer-merge'}, 0))::text`;
+        await tx.$queryRaw`SELECT id FROM "CustomerProfile" WHERE "companyId" = ${companyId}::uuid AND id IN (${primaryId}::uuid, ${secondaryId}::uuid) ORDER BY id FOR UPDATE`;
+      }
+      const { primary, secondary } = await this.mergePair(tx, companyId, primaryId, secondaryId);
+      if (primary.mergedInto || secondary._count.mergedProfiles > 0)
+        throw new ConflictException('Use um cadastro principal para reunir cadastros avulsos.');
+      if (secondary.mergedInto && secondary.mergedInto.primaryId !== primaryId)
+        throw new ConflictException('O cadastro secundário já pertence a outro grupo.');
+      if (secondary.userId && !secondary.mergedInto)
+        throw new ConflictException('O cadastro secundário tem uma conta vinculada. Preserve a conta como cadastro principal.');
+      const version = createHash('sha256').update(JSON.stringify([companyId, primaryId, secondaryId,
+        primary.updatedAt, secondary.updatedAt, primary.userId, secondary.userId, primary._count, secondary._count])).digest('hex');
+      if (!confirm) return { primary, secondary, previewVersion: version, alreadyMerged: !!secondary.mergedInto };
+      if (secondary.mergedInto) return { primaryId, secondaryId, merged: true };
+      if (previewVersion !== version) throw new ConflictException('Os cadastros mudaram. Gere uma nova prévia.');
+      await tx.customerProfileMerge.create({ data: { companyId, primaryId, secondaryId, actorId: actor.userId } });
+      await administrativeAudit(tx, actor.userId, 'CUSTOMER_PROFILE', primaryId, 'CUSTOMER_PROFILES_MERGED', {
+        secondaryId, mode: 'ADMINISTRATIVE_GROUP',
+      }, companyId);
+      return { primaryId, secondaryId, merged: true };
+    }, { isolationLevel: confirm ? 'Serializable' : 'RepeatableRead' }));
   }
 
   async exportContacts(actor: Operator, input: unknown) {

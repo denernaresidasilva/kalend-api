@@ -1,3 +1,4 @@
+import { CustomerAccessService } from '../src/bookings/customer-access.service.js';
 import { CampaignsService } from '../src/campaigns/campaigns.service.js';
 import { ResourcesService } from '../src/resources/resources.service.js';
 import { AppController } from '../src/app.controller.js';
@@ -354,6 +355,32 @@ it('keeps package and gift funding in main while branch use and source refund pr
   expect((await db.posCommission.findFirstOrThrow({where:{saleId:usage.id}})).amountCents).toBe(150);
   const report=await intelligence.consolidated(f.actor,{});expect(report.totals.netCashFlowCents).toBe(8000);expect(report.operational.total.valueCents).toBe(4500);expect(report.operational.total.contributionCents).toBe(4050);
   expect(await db.payment.count({where:{companyId:f.company.id}})).toBe(0);
+  const loyalty=new LoyaltyService(db as never,ops);
+  await loyalty.configure(f.actor,{enabled:true,spendCents:100,points:1,minPaidCents:100,referralPoints:0});
+  const club = await packages.create(f.actor,{
+   name:'Clube preservado QA',description:'Assinatura preservada na mesclagem',terms:'Sem cobrança externa',
+   kind:'CLUB',cycleMonths:1,discountBps:1000,loyaltyBonusPoints:10,priceCents:5000,validityDays:30,services:[],
+  });
+  const clubSale=await packages.sell(f.actor,{definitionId:club.id,customerId:customer.id,idempotencyKey:randomUUID()});
+  await ops.receive(f.actor,clubSale.id,{idempotencyKey:randomUUID(),amountCents:5000,method:'CASH',confirmed:true});
+  await ops.finalize(f.actor,clubSale.id);
+  const crm=new CustomerAccessService(db as never,rights);
+  const alias=await db.customerProfile.create({data:{companyId:f.company.id,name:customer.name}});
+  const balances=async()=>({
+   package:await db.posPackageWallet.findUnique({where:{id:wallet.id},include:{sessions:true}}),
+   gift:await db.posGiftCard.findUnique({where:{id:card.id}}),
+   clubs:await db.posClientSubscription.findMany({where:{companyId:f.company.id,customerId:customer.id},include:{cycles:true}}),
+   loyalty:await loyalty.mine(client),
+   commission:await db.posCommission.findFirst({where:{saleId:usage.id}}),
+   cash:(await intelligence.consolidated(f.actor,{})).totals,
+  });
+  const before=await balances();
+  expect(before.clubs).toHaveLength(1);
+  const pair={primaryId:customer.id,secondaryId:alias.id};
+  const preview=await crm.mergeCustomers(f.actor,pair,false);
+  if(!('previewVersion' in preview))throw Error('Expected merge preview');
+  await crm.mergeCustomers(f.actor,{...pair,previewVersion:preview.previewVersion},true);
+  expect(await balances()).toEqual(before);
  }finally{if(oldKey===undefined)delete process.env.GATEWAY_ENCRYPTION_KEY;else process.env.GATEWAY_ENCRYPTION_KEY=oldKey;}
 });
 it('does not reuse old administrative audit as authorization for another SQL transition', async () => {

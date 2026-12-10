@@ -296,6 +296,8 @@ model ServiceProfessional {
 }
 
 model CustomerProfile {
+  mergedInto CustomerProfileMerge? @relation("CustomerMergeSecondary")
+  mergedProfiles CustomerProfileMerge[] @relation("CustomerMergePrimary")
  intakeAssignments IntakeAssignment[]
  verifiedReviews VerifiedReview[]
  giftCards PosGiftCard[]
@@ -325,6 +327,21 @@ model CustomerProfile {
   @@unique([companyId, phone])
   @@index([companyId, phone])
 }
+
+model CustomerProfileMerge {
+  companyId   String @db.Uuid
+  secondaryId String @db.Uuid
+  primaryId   String @db.Uuid
+  actorId     String @db.Uuid
+  createdAt   DateTime @default(now())
+  secondary   CustomerProfile @relation("CustomerMergeSecondary", fields: [secondaryId, companyId], references: [id, companyId], onDelete: Restrict, onUpdate: Restrict, map: "CustomerProfileMerge_secondary_fkey")
+  primary     CustomerProfile @relation("CustomerMergePrimary", fields: [primaryId, companyId], references: [id, companyId], onDelete: Restrict, onUpdate: Restrict, map: "CustomerProfileMerge_primary_fkey")
+
+  @@id([companyId, secondaryId])
+  @@unique([secondaryId, companyId])
+  @@index([companyId, primaryId])
+}
+
 
 model CustomerActivation {
   id String @id @default(uuid()) @db.Uuid
