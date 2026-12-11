@@ -151,15 +151,19 @@ describe('full worker QA isolation (ephemeral PostgreSQL, mocked transports)', (
     expect(await engine.temporal()).toEqual({ inserted: 1 });
     expect(await prisma.globalCommunicationOutbox.findFirst({ where: { event: 'TRIAL_EXPIRING' } })).toMatchObject({ companyId: commercial });
   });
-  it('allowlisted company does not turn commercial facts into QA; commercial ingestion, delivery and recovery stay operational', async () => {
-    const payment = await prisma.payment.create({ data: { companyId: qa, planId: plan, gateway: 'STRIPE', environment: 'SANDBOX', amountCents: 9900, status: 'PENDING', creationState: 'CREATED' } });
-    const event = await prisma.globalCommunicationOutbox.findFirstOrThrow({ where: { businessKey: `PAYMENT_PENDING:${payment.id}` } });
+  it('keeps explicitly QA tenants out of commercial delivery while other tenants remain operational', async () => {
+    const qaPayment = await prisma.payment.create({ data: { companyId: qa, planId: plan, gateway: 'STRIPE', environment: 'SANDBOX', amountCents: 9900, status: 'PENDING', creationState: 'CREATED' } });
+    const qaEventRow = await prisma.globalCommunicationOutbox.findFirstOrThrow({ where: { businessKey: `PAYMENT_PENDING:${qaPayment.id}` } });
+    const commercialPayment = await prisma.payment.create({ data: { companyId: commercial, planId: plan, gateway: 'STRIPE', environment: 'SANDBOX', amountCents: 9900, status: 'PENDING', creationState: 'CREATED' } });
+    const event = await prisma.globalCommunicationOutbox.findFirstOrThrow({ where: { businessKey: `PAYMENT_PENDING:${commercialPayment.id}` } });
     expect(await engine.qaPreflight()).toMatchObject({ safeToRun: true, qaEventsPending: [] });
     await engine.runQaWorker(options => inbox.ingest(options));
-    expect(await prisma.globalCommunicationOutbox.findUnique({ where: { id: event.id } })).toMatchObject({ notificationProcessedAt: null, expandedAt: null });
+    expect(await prisma.globalCommunicationOutbox.findUnique({ where: { id: qaEventRow.id } })).toMatchObject({ notificationProcessedAt: null, expandedAt: null });
+    expect(await prisma.globalCommunicationDelivery.findFirst({ where: { outboxId: qaEventRow.id } })).toBeNull();
     await inbox.ingest(); await engine.run();
     const delivery = await prisma.globalCommunicationDelivery.findFirstOrThrow({ where: { outboxId: event.id } });
     expect(delivery.status).toBe('ACCEPTED'); expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ to: 'commercial@example.test' }));
     await prisma.globalCommunicationDelivery.update({ where: { id: delivery.id }, data: { status: 'SENDING', startedAt: new Date(0) } });
     await engine.run();
     expect(await prisma.globalCommunicationDelivery.findUnique({ where: { id: delivery.id } })).toMatchObject({ status: 'UNCERTAIN', lastError: 'WORKER_INTERRUPTED' });
