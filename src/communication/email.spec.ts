@@ -208,6 +208,19 @@ describe('SMTP email lifecycle and strict scopes', () => {
     ).rejects.toThrow('QA_COMPANY_COMMUNICATION_QUARANTINED');
     expect(smtp.send).not.toHaveBeenCalled();
   });
+  it('blocks direct company SMTP test sends for quarantined QA tenants', async () => {
+    const qaCompany = '2dcbeddd-b6f4-42df-8960-dc6773f77b34';
+    vi.stubEnv('QA_COMMUNICATION_COMPANY_IDS', qaCompany);
+    vi.stubEnv('QA_COMMUNICATION_QUARANTINED_COMPANY_IDS', qaCompany);
+    const { service, smtp } = setup();
+    await expect(
+      service.test(
+        { scope: 'COMPANY', companyId: qaCompany },
+        { recipient: 'test@example.test' },
+      ),
+    ).rejects.toThrow('QA_COMPANY_COMMUNICATION_QUARANTINED');
+    expect(smtp.send).not.toHaveBeenCalled();
+  });
   it('selects each sender explicitly and sends a real message with scope identification without campaigns', async () => {
     const { service, smtp } = setup();
     for (const ctx of [system, a, b]) {
@@ -334,12 +347,20 @@ describe('SMTP HTTP guards, tenant session and shared database rate limits', () 
         };
       }),
     };
-    Object.assign(data.db,{membership:{findFirst:vi.fn(async({where})=>{
-      const expectedCompany=where.userId.endsWith('-b')?'company-b':'company-a';
-      const role=where.userId.split('-')[0].toUpperCase();
-      return where.companyId===expectedCompany && where.role.in.includes(role)
-        ? {role,unitAccessMode:'ALL'} : null;
-    })}});
+    Object.assign(data.db, {
+      membership: {
+        findFirst: vi.fn(async ({ where }) => {
+          const expectedCompany = where.userId.endsWith('-b')
+            ? 'company-b'
+            : 'company-a';
+          const role = where.userId.split('-')[0].toUpperCase();
+          return where.companyId === expectedCompany &&
+            where.role.in.includes(role)
+            ? { role, unitAccessMode: 'ALL' }
+            : null;
+        }),
+      },
+    });
     const config = {
       origins: () => ['https://web.test'],
       key: () => Buffer.alloc(32, 1),

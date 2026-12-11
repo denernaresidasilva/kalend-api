@@ -230,9 +230,8 @@ export class EmailService {
     return { row, config, secret };
   }
   // Context is mandatory; a company never falls back to the system sender.
-  async send(
+  private assertNotQuarantined(
     ctx: EmailContext,
-    message: Message,
     relatedCompanyIds: string[] = [],
   ) {
     const quarantined = new Set(quarantinedQaCompanyIds());
@@ -244,6 +243,13 @@ export class EmailService {
       throw new ServiceUnavailableException(
         'QA_COMPANY_COMMUNICATION_QUARANTINED',
       );
+  }
+  async send(
+    ctx: EmailContext,
+    message: Message,
+    relatedCompanyIds: string[] = [],
+  ) {
+    this.assertNotQuarantined(ctx, relatedCompanyIds);
     const { config, secret } = await this.credentials(ctx, true);
     try {
       return await this.smtp.send(config, secret, message);
@@ -252,6 +258,7 @@ export class EmailService {
     }
   }
   async test(ctx: EmailContext, input: unknown) {
+    this.assertNotQuarantined(ctx);
     const d = object(input, ['recipient']);
     const recipient = email(string(d.recipient, 'recipient'));
     const { row, config, secret } = await this.credentials(ctx, false);

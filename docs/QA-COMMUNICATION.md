@@ -35,6 +35,8 @@ Independentemente da lista adicional `QA_COMMUNICATION_QUARANTINED_COMPANY_IDS`,
 
 Envios de e-mail fora da Outbox também passam por `EmailService.send`. Convites carregam o `companyId` da empresa; recuperação de senha resolve os IDs das memberships do destinatário antes do transporte. Se qualquer empresa associada estiver simultaneamente na allowlist e na quarentena QA, o serviço recusa o envio antes de buscar credenciais SMTP. O `SmtpTransport` continua impondo o sink loopback e destinatários allowlisted em DEV.
 
+O teste síncrono da configuração SMTP por empresa passa pela mesma barreira, antes de ler credenciais ou chamar o transporte.
+
 O teste direto de WhatsApp por empresa converge no método de envio da `EvolutionService`, que recusa os IDs em quarentena antes de consultar ou chamar a instância do provedor. Essa barreira também cobre novas chamadas internas que usem o envio por empresa. Testes de configuração/sandbox não comprovam entrega real; a quarentena não altera os canais comerciais de IDs fora da lista.
 
 Antes de processar, use o diagnóstico somente leitura:
