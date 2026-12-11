@@ -2,6 +2,7 @@ import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
 import { unitScope, assertUnitAccess } from '../units/unit-domain.js';
 import { openIntakeContent } from './intake-content.js';
 import { intakeAttachment, intakeAttachmentDigest, openIntakeAttachment } from './intake-attachment.js';
+import { intakeSignatureEvidence } from './intake-signature.js';
 import {
   BadRequestException,
   ConflictException,
@@ -510,6 +511,11 @@ export class IntakeService {
           id: a.response.id,
           acceptedAt: a.response.acceptedAt,
           expiresAt: a.response.expiresAt,
+          signatureEvidence: await intakeSignatureEvidence(tx, {
+            ...a.response,
+            assignmentId: a.id,
+            assignment: { revision: a.revision },
+          }),
         };
       }
       if (!a.revision.form.active || a.request.status !== 'CONFIRMED')
@@ -575,10 +581,32 @@ export class IntakeService {
           version: a.revision.version,
           professionalConsent: shareWithProfessional,
           hasAttachment: !!attachment,
+          signatureVersion: 1,
+          assignmentId: id,
+          actorId: actor.userId,
+          acceptedAt: acceptedAt.toISOString(),
+          consentMethod: 'AUTHENTICATED_CHECKBOX',
+          formVersion: a.revision.version,
+          definitionDigest: a.revision.definitionDigest,
+          contentDigest: hash(ciphertext),
         },
         actor.companyId,
       );
-      return { id: responseId, acceptedAt, expiresAt };
+      return {
+        id: responseId,
+        acceptedAt,
+        expiresAt,
+        signatureEvidence: await intakeSignatureEvidence(tx, {
+          id: responseId,
+          companyId: actor.companyId,
+          assignmentId: id,
+          actorId: actor.userId,
+          contentDigest: hash(ciphertext),
+          consentMethod: 'AUTHENTICATED_CHECKBOX',
+          acceptedAt,
+          assignment: { revision: a.revision },
+        }),
+      };
     });
   }
   async sharing(actor: Operator, id: string, input: unknown) {
@@ -675,6 +703,7 @@ export class IntakeService {
           ...content,
           ...(attachment ? { attachment } : {}),
           professionalConsent: r.access?.professionalConsent ?? false,
+          signatureEvidence: await intakeSignatureEvidence(tx, r),
         };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },

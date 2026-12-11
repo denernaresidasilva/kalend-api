@@ -14,6 +14,7 @@ import { uuid } from '../common/validation.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import { openIntakeContent } from './intake-content.js';
 import { openIntakeAttachment } from './intake-attachment.js';
+import { intakeSignatureEvidence } from './intake-signature.js';
 @Injectable()
 export class IntakePrivacyService {
   constructor(
@@ -164,7 +165,11 @@ export class IntakePrivacyService {
           { scope: 'SELF' },
           r.companyId,
         );
-        return { ...content, ...(attachment ? { attachment } : {}) };
+        return {
+          ...content,
+          ...(attachment ? { attachment } : {}),
+          signatureEvidence: await intakeSignatureEvidence(tx, r),
+        };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );

@@ -348,11 +348,36 @@ it('requires the correct informed consent and encrypts bounded answers with immu
     input.answers.note,
   );
   expect((await intake.view(c.actor, one.id)).answers).toEqual(input.answers);
+  const viewed = await intake.view(c.actor, one.id);
+  expect(viewed.signatureEvidence).toMatchObject({
+    kind: 'KALEND_INTERNAL_E_SIGNATURE',
+    version: 1,
+    verified: true,
+    formVersion: detail.version,
+    definitionDigest: detail.definitionDigest,
+    contentDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
   expect((await intake.view(a.actor, one.id)).answers).toEqual(input.answers);
   expect((await intake.view(a.actor, one.id)).attachment).toEqual(attachment);
   await expect(intake.view(b.actor, one.id)).rejects.toThrow();
   const privacy = new IntakePrivacyService(db as never, new SecretVault());
-  expect((await privacy.exportOwn(c.actor.userId, one.id)).attachment).toEqual(attachment);
+  const exported = await privacy.exportOwn(c.actor.userId, one.id);
+  expect(exported.attachment).toEqual(attachment);
+  expect(exported.signatureEvidence).toEqual(viewed.signatureEvidence);
+  const submissionAudit = await db.administrativeAudit.findFirstOrThrow({
+    where: { entityType: 'INTAKE_RESPONSE', entityId: one.id, action: 'INTAKE_RESPONSE_SUBMITTED' },
+  });
+  expect(submissionAudit.detail).toMatchObject({
+    signatureVersion: 1,
+    assignmentId: task.id,
+    actorId: c.actor.userId,
+    formVersion: detail.version,
+    definitionDigest: detail.definitionDigest,
+    contentDigest: viewed.signatureEvidence!.contentDigest,
+  });
+  await expect(db.administrativeAudit.update({
+    where: { id: submissionAudit.id }, data: { detail: { signatureVersion: 0 } },
+  })).rejects.toThrow();
   await expect(privacy.exportOwn(b.actor.userId, one.id)).rejects.toThrow();
   const storedAttachment = await db.intakeResponseAttachment.findUniqueOrThrow({ where: { responseId: one.id } });
   expect(storedAttachment.ciphertext).not.toContain(attachment.base64);
