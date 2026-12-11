@@ -29,6 +29,8 @@ O worker QA usa ingestão, expansão, resolução de templates, claim, transport
 
 A quarentena cobre a fila compartilhada. Jornadas que chamam serviços diretamente, como recuperação de senha ou convites, exigem validação independente do destino antes de qualquer teste de envio. No cluster efêmero, o SMTP captura localmente. Nos testes automatizados do worker, os transportes são substituídos por mocks. Esses resultados comprovam geração, fila e simulação conforme o caso. Aceite sandbox e entrega externa exigem evidência própria.
 
+Independentemente da lista adicional `QA_COMMUNICATION_QUARANTINED_COMPANY_IDS`, toda empresa explicitamente enumerada em `QA_COMMUNICATION_COMPANY_IDS` é excluída do worker comercial normal em DEV/STAGING. Isso impede que eventos comuns do tenant QA usem SMTP, WhatsApp ou outro provider live enquanto a trilha QA continua limitada a eventos de teste/simulação e destinos autorizados. O filtro é por IDs configurados, nunca por nome/slug; empresas fora da lista não são inferidas como QA.
+
 Antes de processar, use o diagnóstico somente leitura:
 
 ```sh
