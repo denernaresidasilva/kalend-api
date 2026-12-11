@@ -107,6 +107,18 @@ describe('QA communication intent', () => {
     expect(communicationEventScope().sql.values).not.toContain(companyId);
   });
 
+  it('isolates explicitly QA-allowlisted tenants from the commercial DEV worker without quarantine configuration', () => {
+    vi.stubEnv('QA_COMMUNICATION_ENABLED', 'true');
+    vi.stubEnv('QA_COMMUNICATION_COMPANY_IDS', `${companyId},${otherCompanyId}`);
+    vi.stubEnv('QA_COMMUNICATION_QUARANTINED_COMPANY_IDS', '');
+    const scope = communicationEventScope();
+    expect(scope.where.AND).toContainEqual({
+      OR: [{ companyId: null }, { companyId: { notIn: [companyId, otherCompanyId] } }],
+    });
+    expect(scope.sql.values).toContain(companyId);
+    expect(scope.sql.values).toContain(otherCompanyId);
+  });
+
   it('creates one fixed QA intent and one delivery; repeating its key reuses both', async () => {
     const { engine, db, deliveries } = qaFixture();
     const input = { companyId, userId, channel: 'EMAIL', idempotencyKey };

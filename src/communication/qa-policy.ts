@@ -75,6 +75,15 @@ export function quarantinedQaCompanyIds(env: NodeJS.ProcessEnv = process.env) {
     .filter(id => uuidPattern.test(id) && allowed.includes(id));
 }
 
+/** Explicit QA allowlist entries are non-commercial tenants in DEV/STAGING. */
+export function qaCompanyIdsForCommercialIsolation(env: NodeJS.ProcessEnv = process.env) {
+  return [...new Set([
+    ...values(env.QA_COMMUNICATION_COMPANY_IDS, env.QA_COMMUNICATION_COMPANY_ID)
+      .filter(id => uuidPattern.test(id)),
+    ...quarantinedQaCompanyIds(env),
+  ])];
+}
+
 function normalizeEmail(value?: string) {
   const normalized = value?.trim().toLowerCase();
   return normalized && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)

@@ -1,6 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { quarantinedQaCompanyIds, qaRuntimeEnvironment, requireQaCommunicationAllowlist } from './qa-policy.js';
+import { qaCompanyIdsForCommercialIsolation, qaRuntimeEnvironment, requireQaCommunicationAllowlist } from './qa-policy.js';
 
 // The simulator stamps this namespace in the SAME transaction as the domain fact.
 // Malformed QA namespaces are quarantined from commercial processing as well.
@@ -33,7 +33,7 @@ export function communicationEventScope(qaMode = false, requested?: string[]) {
   // Keep ordinary operational events from designated QA tenants out of the
   // commercial worker even while the QA worker is disabled.
   const qaCompanies = environment === 'DEV' || environment === 'STAGING'
-    ? quarantinedQaCompanyIds()
+    ? qaCompanyIdsForCommercialIsolation()
     : [];
   return {
     where: { AND: [
