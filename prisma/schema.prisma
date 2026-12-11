@@ -126,6 +126,7 @@ model Company {
  inventoryOperations PosInventoryOperation[]
  giftCards PosGiftCard[]
  clientSubscriptions PosClientSubscription[]
+ clientServiceGatewayConfiguration ClientServiceGatewayConfiguration?
  packageDefinitions PosPackageDefinition[]
  packageWallets PosPackageWallet[]
  aiAssistantSettings AiAssistantSettings?
@@ -1412,7 +1413,7 @@ model PosLoyaltySettings {
 model PosLoyaltyCard {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
  customerId String @db.Uuid
  customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict)
  code String @unique @default(uuid()) @db.Uuid
@@ -1842,6 +1843,22 @@ model PosClientSubscriptionEvent {
  reason String
  createdAt DateTime @default(now())
  @@unique([companyId,sourceKey])
+}
+
+// Merchant credentials are isolated from the platform-wide SaaS gateway.
+// This configuration is only used for customer service subscriptions.
+model ClientServiceGatewayConfiguration {
+ companyId String @id @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ gateway String @default("MERCADO_PAGO")
+ environment GatewayEnvironment @default(SANDBOX)
+ credentialsEncrypted String?
+ webhookSecretEncrypted String?
+ status IntegrationStatus @default(NOT_CONFIGURED)
+ lastValidatedAt DateTime?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@unique([companyId,gateway])
 }
 
 model PosGiftCard {

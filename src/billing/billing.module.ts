@@ -200,7 +200,7 @@ export class CommercialStateController {
     PaymentsController,
     WebhookReceiverController,
   ],
-  exports: [EntitlementsService, ProductAccessGuard],
+  exports: [EntitlementsService, ProductAccessGuard, GatewayRegistry, SecretVault],
   providers: [
     QaSimulationService,
     AuthRateLimit,

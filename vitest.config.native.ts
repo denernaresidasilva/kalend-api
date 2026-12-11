@@ -5,6 +5,7 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       'test/bookings.native.ts',
+      'test/client-service-gateway.native.ts',
       'test/team-security.native.ts',
       'test/team-invitations.native.ts',
       'test/units.native.ts',

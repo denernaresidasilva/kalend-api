@@ -6,6 +6,7 @@ import { InventoryService } from './inventory.service.js';
 import { GiftCardsService } from './gift-cards.service.js';
 import { object } from '../common/validation.js';
 import { ClientSubscriptionsService } from './client-subscriptions.service.js';
+import { ClientServiceGatewayService } from './client-service-gateway.service.js';
 import { PackagesService } from './packages.service.js';
 import {
   Body,
@@ -130,7 +131,23 @@ export class ClientSubscriptionsController {
   constructor(
     @Inject(ClientSubscriptionsService)
     private readonly service: ClientSubscriptionsService,
+    @Inject(ClientServiceGatewayService)
+    private readonly serviceGateway: ClientServiceGatewayService,
   ) {}
+  @Get('gateway') @TenantRoles('OWNER', 'ADMIN') gateway(@Req() r: AuthRequest) {
+    return this.serviceGateway.get(operator(r));
+  }
+  @Post('gateway') @TenantRoles('OWNER', 'ADMIN') configureGateway(
+    @Req() r: AuthRequest,
+    @Body() b: unknown,
+  ) {
+    return this.serviceGateway.configure(operator(r), b);
+  }
+  @Post('gateway/test') @TenantRoles('OWNER', 'ADMIN') testGateway(
+    @Req() r: AuthRequest,
+  ) {
+    return this.serviceGateway.test(operator(r));
+  }
   @Get() @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST') list(
     @Req() r: AuthRequest,
   ) {

@@ -3,11 +3,11 @@ import { UnitsModule } from '../units/units.module.js';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { BillingModule } from '../billing/billing.module.js';
-import { SecretVault } from '../billing/secret-vault.js';
 export { operator } from './operations.controllers.js';
 import { InventoryService } from './inventory.service.js';
 import { GiftCardsService } from './gift-cards.service.js';
 import { ClientSubscriptionsService } from './client-subscriptions.service.js';
+import { ClientServiceGatewayService } from './client-service-gateway.service.js';
 import { PackagesService } from './packages.service.js';
 import { LoyaltyService } from './loyalty.service.js';
 import { OperationsService } from './operations.service.js';
@@ -42,8 +42,8 @@ import {
     InventoryService,
     InventoryTransfersService,
     GiftCardsService,
-    SecretVault,
     ClientSubscriptionsService,
+    ClientServiceGatewayService,
     PackagesService,
     LoyaltyService,
     OperationsService,
