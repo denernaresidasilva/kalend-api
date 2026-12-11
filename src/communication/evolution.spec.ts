@@ -330,6 +330,18 @@ describe('tenant Evolution lifecycle', () => {
       'Olá',
     );
   });
+  it('blocks direct tenant WhatsApp sends for quarantined QA companies before provider access', async () => {
+    const f = fixture();
+    vi.stubEnv('QA_COMMUNICATION_COMPANY_IDS', a);
+    vi.stubEnv('QA_COMMUNICATION_QUARANTINED_COMPANY_IDS', a);
+    await expect(
+      f.service.sendTextMessage(a, '+5511999999999', 'QA test'),
+    ).rejects.toMatchObject({
+      code: 'QA_COMPANY_COMMUNICATION_QUARANTINED',
+    });
+    expect(f.client.sendTextMessage).not.toHaveBeenCalled();
+    expect(f.client.fetchInstances).not.toHaveBeenCalled();
+  });
   it('authenticates webhooks, verifies instance and ignores stale events', async () => {
     const f = fixture();
     await f.service.prepare(a);

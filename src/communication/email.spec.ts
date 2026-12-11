@@ -193,6 +193,21 @@ describe('SMTP email lifecycle and strict scopes', () => {
     ).rejects.toThrow('EMAIL_NOT_CONFIGURED');
     expect(smtp.send).not.toHaveBeenCalled();
   });
+  it('blocks system email dispatch associated with a quarantined QA company', async () => {
+    const qaCompany = '2dcbeddd-b6f4-42df-8960-dc6773f77b34';
+    vi.stubEnv('QA_COMMUNICATION_COMPANY_IDS', qaCompany);
+    vi.stubEnv('QA_COMMUNICATION_QUARANTINED_COMPANY_IDS', qaCompany);
+    const { service, smtp } = setup();
+    await service.save(system, { ...body, password: 'qa-system-pass' });
+    await service.test(system, { recipient: 'test@example.test' });
+    smtp.send.mockClear();
+    await expect(
+      service.send(system, { to: 'test@example.test', text: 'Invite' }, [
+        qaCompany,
+      ]),
+    ).rejects.toThrow('QA_COMPANY_COMMUNICATION_QUARANTINED');
+    expect(smtp.send).not.toHaveBeenCalled();
+  });
   it('selects each sender explicitly and sends a real message with scope identification without campaigns', async () => {
     const { service, smtp } = setup();
     for (const ctx of [system, a, b]) {

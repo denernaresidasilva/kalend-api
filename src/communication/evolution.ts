@@ -41,6 +41,7 @@ import {
   evolutionMessages as messages,
   savedCode,
 } from './evolution-state.js';
+import { quarantinedQaCompanyIds } from './qa-policy.js';
 
 export type EvolutionContext = string | { scope: 'GLOBAL' };
 export const GLOBAL_EVOLUTION = { scope: 'GLOBAL' } as const;
@@ -852,6 +853,11 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
     });
   }
   private async send(context: EvolutionContext, number: string, text: string) {
+    if (
+      typeof context === 'string' &&
+      quarantinedQaCompanyIds().includes(context)
+    )
+      throw new EvolutionFailure('QA_COMPANY_COMMUNICATION_QUARANTINED');
     let row: EvolutionConnection | undefined;
     let dispatched = false;
     try {

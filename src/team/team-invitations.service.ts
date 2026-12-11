@@ -465,6 +465,7 @@ export class TeamInvitationsService {
             subject: 'Convite para equipe Kalend',
             text: `Você recebeu um convite de equipe. Confira o estabelecimento e a função antes de aceitar em ${job.origin}/convite-equipe#token=${token}\nO link vence em 48 horas. Se não reconhecer o convite, ignore esta mensagem.`,
           },
+          [job.companyId],
         );
         await this.db.teamInvitation.updateMany({
           where: { id, deliveryStatus: 'SENDING' },

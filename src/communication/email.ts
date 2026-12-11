@@ -18,6 +18,7 @@ import { email, TransportFailure } from './contracts.js';
 import type { Message, Variables } from './contracts.js';
 import { credentialScope, validateConfig } from './configuration.js';
 import { SmtpTransport } from './transports.js';
+import { quarantinedQaCompanyIds } from './qa-policy.js';
 
 export type EmailContext =
   { scope: 'SYSTEM' } | { scope: 'COMPANY'; companyId: string };
@@ -229,7 +230,20 @@ export class EmailService {
     return { row, config, secret };
   }
   // Context is mandatory; a company never falls back to the system sender.
-  async send(ctx: EmailContext, message: Message) {
+  async send(
+    ctx: EmailContext,
+    message: Message,
+    relatedCompanyIds: string[] = [],
+  ) {
+    const quarantined = new Set(quarantinedQaCompanyIds());
+    const companyIds = [
+      ...(ctx.scope === 'COMPANY' ? [ctx.companyId] : []),
+      ...relatedCompanyIds,
+    ];
+    if (companyIds.some((id) => quarantined.has(id)))
+      throw new ServiceUnavailableException(
+        'QA_COMPANY_COMMUNICATION_QUARANTINED',
+      );
     const { config, secret } = await this.credentials(ctx, true);
     try {
       return await this.smtp.send(config, secret, message);

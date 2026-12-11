@@ -31,6 +31,12 @@ A quarentena cobre a fila compartilhada. Jornadas que chamam serviços diretamen
 
 Independentemente da lista adicional `QA_COMMUNICATION_QUARANTINED_COMPANY_IDS`, toda empresa explicitamente enumerada em `QA_COMMUNICATION_COMPANY_IDS` é excluída do worker comercial normal em DEV/STAGING. Isso impede que eventos comuns do tenant QA usem SMTP, WhatsApp ou outro provider live enquanto a trilha QA continua limitada a eventos de teste/simulação e destinos autorizados. O filtro é por IDs configurados, nunca por nome/slug; empresas fora da lista não são inferidas como QA.
 
+## Barreira para envios diretos
+
+Envios de e-mail fora da Outbox também passam por `EmailService.send`. Convites carregam o `companyId` da empresa; recuperação de senha resolve os IDs das memberships do destinatário antes do transporte. Se qualquer empresa associada estiver simultaneamente na allowlist e na quarentena QA, o serviço recusa o envio antes de buscar credenciais SMTP. O `SmtpTransport` continua impondo o sink loopback e destinatários allowlisted em DEV.
+
+O teste direto de WhatsApp por empresa converge no método de envio da `EvolutionService`, que recusa os IDs em quarentena antes de consultar ou chamar a instância do provedor. Essa barreira também cobre novas chamadas internas que usem o envio por empresa. Testes de configuração/sandbox não comprovam entrega real; a quarentena não altera os canais comerciais de IDs fora da lista.
+
 Antes de processar, use o diagnóstico somente leitura:
 
 ```sh

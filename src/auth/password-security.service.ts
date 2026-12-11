@@ -47,7 +47,12 @@ export class PasswordSecurityService {
       id = randomUUID();
     const user = await this.db.user.findUnique({
       where: { email: address },
-      select: { id: true, isActive: true, passwordHash: true },
+      select: {
+        id: true,
+        isActive: true,
+        passwordHash: true,
+        memberships: { select: { companyId: true } },
+      },
     });
     if (!user?.isActive) return generic;
     // No clear token or recipient in a general-purpose outbox/list endpoint.
@@ -193,7 +198,14 @@ export class PasswordSecurityService {
       const job = await this.db.passwordRecovery.findUniqueOrThrow({
         where: { id },
         include: {
-          user: { select: { email: true, isActive: true, passwordHash: true } },
+          user: {
+            select: {
+              email: true,
+              isActive: true,
+              passwordHash: true,
+              memberships: { select: { companyId: true } },
+            },
+          },
         },
       });
       // Revalidate configuration, identity and expiry immediately before transport.
@@ -223,6 +235,7 @@ export class PasswordSecurityService {
             subject: 'Recuperar acesso ao Kalend',
             text: `Defina sua nova senha em ${job.origin}/recuperar-senha#token=${token}\nO link vence em 30 minutos. Se você não solicitou, ignore esta mensagem.`,
           },
+          job.user.memberships.map((membership) => membership.companyId),
         );
         await this.db.passwordRecovery.update({
           where: { id },
