@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { assertCheckoutCapacity } from '../src/billing/plan-capacity.js';
 import { LifecycleService } from '../src/billing/lifecycle.service.js';
 import { WebhookProcessor } from '../src/billing/webhook-processor.service.js';
 import { createAdminGrant } from '../src/billing/admin-grant.js';
@@ -425,4 +426,56 @@ it('reconciles a recurring SaaS contract once and recovers the independent one-o
   expect(await db.webhookEvent.count({ where: { externalEventId: 'recovered' } })).toBe(1);
   expect(await db.webhookEvent.count({ where: { externalEventId: 'sandbox-mismatch' } })).toBe(0);
   expect(await db.paymentEvidence.count({ where: { paymentId: oneOff.id } })).toBe(1);
+});
+
+
+it('checks destination quotas against current tenant resources without deactivating them', async () => {
+  const other = await db.company.create({ data: { name: 'Independent QA', slug: randomUUID() } });
+  const professional = await db.user.create({
+    data: { name: 'Professional', email: randomUUID() + '@example.test', passwordHash: 'unused' },
+  });
+  const seat = await db.membership.create({
+    data: { companyId, userId: professional.id, role: 'PROFESSIONAL' },
+  });
+  await db.membership.create({
+    data: { companyId: other.id, userId: professional.id, role: 'PROFESSIONAL' },
+  });
+  await db.membership.create({
+    data: { companyId, userId: adminId, role: 'PROFESSIONAL', isActive: false },
+  });
+
+  const plan = { maxProfessionals: 1, maxClients: null, maxUnits: 1, features: [] };
+  await expect(assertCheckoutCapacity(db, companyId, plan)).resolves.toBeUndefined();
+  await expect(assertCheckoutCapacity(db, companyId, { ...plan, maxProfessionals: 0 }))
+    .rejects.toMatchObject({
+      response: { code: 'CHECKOUT_PLAN_CAPACITY_EXCEEDED',
+        limits: [{ feature: 'professionals', current: 1, limit: 0 }] },
+    });
+  expect((await db.membership.findUnique({ where: { id: seat.id } }))?.isActive).toBe(true);
+  expect(await db.payment.count()).toBe(0);
+});
+
+
+it('retains the paid term after scheduled SaaS cancellation and grants no grace beyond it', async () => {
+  const p = await payment();
+  await event(p, 'APPROVED');
+  const id = p.subscriptionId!;
+  await db.subscription.update({ where: { id }, data: { cancelAtPeriodEnd: true } });
+  expect(await access()).toBe(1);
+
+  const deadline = p.periodEnd!;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(deadline.getTime() + 1));
+    const lifecycle = new LifecycleService(db as never, {} as never, {} as never, processor);
+    const result = await lifecycle.reconcile();
+    expect(result.expired).toBe(1);
+    expect(await db.subscription.findUnique({ where: { id } })).toMatchObject({
+      status: 'CANCELED', canceledAt: deadline, graceEndsAt: null,
+    });
+    expect(await access()).toBe(0);
+    expect((await db.company.findUnique({ where: { id: companyId } }))?.status).toBe('SUSPENDED');
+  } finally {
+    vi.useRealTimers();
+  }
 });

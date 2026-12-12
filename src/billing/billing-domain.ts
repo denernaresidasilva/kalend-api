@@ -187,8 +187,9 @@ export class BillingDomain {
         ((sub.currentPeriodEnd && sub.currentPeriodEnd > now) ||
           (sub.graceEndsAt && sub.graceEndsAt > now)))
     ) return;
-    const grace =
-      sub.status === 'ACTIVE'
+    const grace = sub.cancelAtPeriodEnd
+      ? null
+      : sub.status === 'ACTIVE'
         ? await eligibleGrace(tx, sub, now, this.policy?.graceDays)
         : sub.graceEndsAt;
     const status =
@@ -205,6 +206,7 @@ export class BillingDomain {
         status,
         graceEndsAt: grace,
         endedAt: status === 'PAST_DUE' ? undefined : now,
+        canceledAt: status === 'CANCELED' ? sub.currentPeriodEnd ?? now : undefined,
       },
     });
     await suspendIfUnentitled(tx, sub.companyId, now);

@@ -105,9 +105,14 @@ export class RegularizationService {
           orderBy: { createdAt: 'desc' },
         })
       : null;
-    const available = (managesBilling ? await this.gateways.list() : []).filter(
-      (g) => g.enabled && g.status === 'CONNECTED',
-    );
+    const configured = managesBilling ? await this.gateways.list() : [];
+    const available = configured.filter((g) => g.enabled && g.status === 'CONNECTED');
+    const canCancelAtPeriodEnd = managesBilling && last?.status === 'ACTIVE' &&
+      !!last.currentPeriodEnd && last.currentPeriodEnd > now && !last.cancelAtPeriodEnd &&
+      (!last.externalSubscriptionId || configured.some(g =>
+        g.gateway === last.gateway && g.environment === last.environment &&
+        g.configured && g.capabilities.cancelAtPeriodEnd,
+      ));
     const pending = managesBilling
       ? await this.prisma.payment.findFirst({
           where: { companyId, status: 'PENDING', gateway: { not: 'QA_SIMULATION' } },
@@ -178,6 +183,7 @@ export class RegularizationService {
             currentPeriodEnd: last.currentPeriodEnd,
             graceEndsAt: last.graceEndsAt,
             cancelAtPeriodEnd: last.cancelAtPeriodEnd,
+            canCancelAtPeriodEnd,
           }
         : null,
       plans: managesBilling ? await this.plans.findPublic() : [],
@@ -198,9 +204,11 @@ export class RegularizationService {
     });
     if (!sub) throw new NotFoundException('Assinatura não encontrada.');
     if (sub.status === 'CANCELED') return { id: sub.id, status: sub.status };
+    if (atPeriodEnd && sub.cancelAtPeriodEnd)
+      return { id: sub.id, status: sub.status, cancelAtPeriodEnd: true, currentPeriodEnd: sub.currentPeriodEnd };
     if (
       atPeriodEnd &&
-      (!sub.currentPeriodEnd || sub.currentPeriodEnd <= new Date())
+      (sub.status !== 'ACTIVE' || !sub.currentPeriodEnd || sub.currentPeriodEnd <= new Date())
     )
       throw new BadRequestException('SUBSCRIPTION_HAS_NO_CURRENT_PERIOD');
     if (sub.externalSubscriptionId) {
