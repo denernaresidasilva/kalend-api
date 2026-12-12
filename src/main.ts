@@ -1,6 +1,8 @@
 import { AuthConfig } from './auth/auth.config.js';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
+import { PrismaService } from './prisma/prisma.service.js';
+import { reconcileLegacyClubSettlements } from './operations/legacy-club-settlements.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { rawBody: true });
@@ -29,6 +31,8 @@ async function bootstrap() {
     credentials: true,
   });
 
+  await app.init();
+  await reconcileLegacyClubSettlements(app.get(PrismaService));
   await app.listen(process.env.PORT ?? 3001, process.env.HOST ?? '127.0.0.1');
 }
 

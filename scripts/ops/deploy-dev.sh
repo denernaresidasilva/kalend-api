@@ -76,7 +76,7 @@ if [[ "$kind" = api ]]; then
   echo 'DEV_DATABASE_IDENTITY_AND_UNIT_COMPATIBILITY'
   node scripts/ops/check-dev-migration.mjs
   node scripts/ops/check-unit-scope-compatibility.mjs "$release" "$kind"
-  npx prisma migrate diff --from-config-datasource --to-schema "$app/prisma/schema.prisma" --exit-code --config prisma.dev.config.mjs
+  node scripts/ops/check-dev-schema.mjs before
   node scripts/ops/check-unit-scope-compatibility.mjs "$app" "$kind" rollback
   echo 'DEV_RESTORED_BACKUP_POLICY'
   decision=$(node scripts/ops/require-dev-backup.mjs "$app/.dev-backup-verified.json" "$revision" "$3" "$kind")
@@ -86,7 +86,7 @@ if [[ "$kind" = api ]]; then
   npx prisma migrate deploy --config prisma.dev.config.mjs
   npx prisma migrate status --config prisma.dev.config.mjs
   node scripts/ops/verify-dev-ledger.mjs
-  npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code --config prisma.dev.config.mjs
+  node scripts/ops/check-dev-schema.mjs after
   node scripts/ops/check-unit-scope-compatibility.mjs "$app" "$kind" rollback
   keys=dist,node_modules
 else

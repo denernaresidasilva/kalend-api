@@ -1,4 +1,5 @@
 import { revealConfirmationLink } from '../src/communication/outbox-capability.js';
+import { reconcileLegacyClubSettlements } from '../src/operations/legacy-club-settlements.js';
 import { nativeTarget } from './support/native-postgres.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -945,4 +946,46 @@ it('card cycles fund the next calendar month once and ignore a replay from the p
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('rebuilds manual settlement history left by a legacy sale and refund exactly once', async () => {
+  const customer = await loyaltyCustomer();
+  const definition = await clubDefinition();
+  const missing = await buyClub(customer, definition.id);
+  const stale = await buyClub(customer, definition.id);
+  const settled = await db.clientCyclePayment.findMany({
+    orderBy: { cycle: { ordinal: 'asc' } },
+  });
+
+  // Reproduce the legacy data shape while retaining PostgreSQL constraints.
+  await pool.query(
+    'ALTER TABLE "ClientCyclePayment" DISABLE TRIGGER club_payment_guard',
+  );
+  try {
+    await db.clientCyclePayment.delete({ where: { id: settled[0].id } });
+  } finally {
+    await pool.query(
+      'ALTER TABLE "ClientCyclePayment" ENABLE TRIGGER club_payment_guard',
+    );
+  }
+  const wallet = await db.posPackageWallet.findFirstOrThrow({
+    where: { sourceSaleId: stale.sale.id },
+  });
+  await db.posClientSubscriptionCycle.updateMany({
+    where: { sourceWalletId: wallet.id },
+    data: { status: 'REFUND_REVIEW' },
+  });
+
+  expect(await reconcileLegacyClubSettlements(db)).toBe(2);
+  expect(await reconcileLegacyClubSettlements(db)).toBe(0);
+  const payments = await db.clientCyclePayment.findMany({
+    orderBy: { cycle: { ordinal: 'asc' } },
+  });
+  expect(payments.map(({ reference, status, amountCents }) => ({
+    reference, status, amountCents,
+  }))).toEqual([
+    { reference: settled[0].reference, status: 'APPROVED', amountCents: 9900 },
+    { reference: settled[1].reference, status: 'REFUND_REVIEW', amountCents: 9900 },
+  ]);
+  expect(await db.posReceipt.findUnique({ where: { id: missing.receipt.id } })).not.toBeNull();
 });

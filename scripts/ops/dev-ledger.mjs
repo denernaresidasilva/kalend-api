@@ -6,7 +6,7 @@ import {
   migrationFiles,
   digest,
 } from './dev-backup-policy.mjs';
-export async function readLedger() {
+export async function readLedger(inspect) {
   const files = migrationFiles('prisma/migrations');
   const c = new Client({
     connectionString: devRuntimeUrl(process.env.DATABASE_URL),
@@ -37,6 +37,7 @@ export async function readLedger() {
     ).rows;
 
     validateLedger(rows, files, unfinished);
+    await inspect?.(c, rows, files);
     await c.query('ROLLBACK');
     return { rows, files, identity };
   } finally {

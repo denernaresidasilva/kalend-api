@@ -257,7 +257,7 @@ model ProfessionalProfile {
 
 model ProfessionalAvailability {
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitProfessionalAvailability",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitProfessionalAvailability",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "ProfessionalAvailability_unit_company_fk")
   id             String @id @default(uuid()) @db.Uuid
   companyId      String @db.Uuid
   professionalId String @db.Uuid
@@ -366,7 +366,7 @@ model BookingRequest {
  coupon PosCoupon? @relation(fields: [couponId, companyId], references: [id, companyId], onDelete: Restrict, map: "BookingRequest_public_coupon_fkey")
  couponDiscountCents Int @default(0)
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitBookingRequest",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitBookingRequest",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "BookingRequest_unit_company_fk")
  intakeAssignments IntakeAssignment[]
  attribution BookingAttribution?
  scheduleChanges BookingScheduleChange[]
@@ -424,7 +424,7 @@ model BookingRequestItem {
 }
 
 model PublicSignupConsent {
-  id                    String   @id @default(uuid()) @db.Uuid
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId                String   @db.Uuid
   companyId             String   @db.Uuid
   termsVersion          String
@@ -642,7 +642,7 @@ model GatewayConfiguration {
 
 model AuthSession {
  selectedUnitId String? @db.Uuid
- selectedUnit BusinessUnit? @relation("AuthSessionUnit",fields:[selectedUnitId,selectedCompanyId],references:[id,companyId],onDelete:SetNull,onUpdate:NoAction)
+ selectedUnit BusinessUnit? @relation("AuthSessionUnit",fields:[selectedUnitId,selectedCompanyId],references:[id,companyId],onDelete:SetNull,onUpdate:NoAction, map: "AuthSession_unit_company_fk")
   credentialHash    String             @db.Char(64)
   id                String             @id @default(uuid()) @db.Uuid
   userId            String             @db.Uuid
@@ -767,7 +767,7 @@ model CompanyCommunicationTemplate {
 model GlobalCommunicationOutbox {
   unitId String? @db.Uuid
   unitBound Boolean @default(false)
-  unit BusinessUnit? @relation("UnitOutbox",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+  unit BusinessUnit? @relation("UnitOutbox",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "Outbox_unit_company_fk")
   id                      String                        @id @default(uuid()) @db.Uuid
   scope                   CommunicationScope            @default(GLOBAL)
   event                   String
@@ -928,7 +928,7 @@ model Notification {
   message     String
   actionUrl   String?
   actionLabel String?
-  createdAt   DateTime  @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"))
+  createdAt   DateTime  @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"))
   expiresAt   DateTime  @default(dbgenerated())
   readAt      DateTime?
 
@@ -1072,7 +1072,7 @@ model PaymentEvidence {
   revokedAt      DateTime?
   createdAt      DateTime @default(now())
 
-  @@index([subscriptionId, status, startsAt, endsAt])
+  @@index([subscriptionId, status, startsAt, endsAt], map: "PaymentEvidence_subscription_status_period_idx")
   @@index([companyId])
   @@index([entitlementId])
 }
@@ -1096,7 +1096,7 @@ enum PosPaymentMethod {
 }
 model PosCashSession {
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitPosCashSession",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitPosCashSession",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "PosCashSession_unit_company_fk")
  businessExpenses BusinessExpense[]
   commissionPayouts PosCommissionPayout[]
   id String @id @default(uuid()) @db.Uuid
@@ -1164,7 +1164,7 @@ model PosCoupon {
 }
 model PosSale {
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitPosSale",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitPosSale",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "PosSale_unit_company_fk")
  verifiedReview VerifiedReview?
  issuedGiftCard PosGiftCard?
  fundedPackageWallets PosPackageWallet[]
@@ -1220,7 +1220,7 @@ model PosSaleLine {
   saleId String @db.Uuid
   sale PosSale @relation(fields: [saleId, companyId], references: [id, companyId], onDelete: Restrict)
   bookingItemId String? @unique @db.Uuid
-  bookingItem BookingRequestItem? @relation(fields: [bookingItemId, companyId], references: [id, companyId], onDelete: Restrict, map: "PosSaleLine_bookingItem_tenant_fk")
+  bookingItem BookingRequestItem? @relation(fields: [bookingItemId, companyId], references: [id, companyId], onDelete: Restrict, map: "PosSaleLine_bookingItem_tenant_fk", onUpdate: NoAction)
   serviceId String? @db.Uuid
   service Service? @relation(fields: [serviceId, companyId], references: [id, companyId], onDelete: Restrict)
   productId String? @db.Uuid
@@ -1415,7 +1415,7 @@ model PosLoyaltySettings {
 model PosLoyaltyCard {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
  customerId String @db.Uuid
  customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict)
  code String @unique @default(uuid()) @db.Uuid
@@ -1499,7 +1499,7 @@ model WaitlistSettings {
 }
 model WaitlistEntry {
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitWaitlistEntry",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitWaitlistEntry",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "WaitlistEntry_unit_company_fk")
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
@@ -1649,7 +1649,7 @@ model AiAssistantSettings {
 }
 model AiToolAudit {
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitAiToolAudit",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitAiToolAudit",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "AiToolAudit_unit_company_fk")
  requestKey String?
  requestHash String?
  decision Json?
@@ -1889,7 +1889,7 @@ model PosClientSubscriptionEvent {
 // This configuration is only used for customer service subscriptions.
 model ClientServiceGatewayConfiguration {
  companyId String @id @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
  gateway String @default("MERCADO_PAGO")
  environment GatewayEnvironment @default(SANDBOX)
  credentialsEncrypted String?
@@ -1971,7 +1971,7 @@ model PosInventorySupplier {
 }
 model PosInventoryLot {
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitPosInventoryLot",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitPosInventoryLot",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "PosInventoryLot_unit_company_fk")
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  productId String @db.Uuid
@@ -2001,7 +2001,7 @@ model PosInventoryOperation {
  outgoingTransfer PosInventoryTransfer? @relation("InventoryTransferOut")
  incomingTransfer PosInventoryTransfer? @relation("InventoryTransferIn")
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitPosInventoryOperation",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitPosInventoryOperation",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "PosInventoryOperation_unit_company_fk")
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
@@ -2039,7 +2039,7 @@ model PosInventoryMovement {
 model PasswordRecovery {
  id String @id @default(uuid()) @db.Uuid
  userId String @db.Uuid
- user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+ user User @relation(fields:[userId],references:[id],onDelete:Cascade, onUpdate: NoAction)
  tokenHash String @unique
  credentialHash String
  tokenEncrypted String?
@@ -2076,18 +2076,18 @@ model AdministrativeAudit {
 
 model BookingWidgetSettings {
  companyId String @id @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade, onUpdate: NoAction)
  enabled Boolean @default(false)
  label String @default("Agendar horário")
  color String @default("#2563eb")
  position String @default("RIGHT")
- updatedAt DateTime @updatedAt
+ updatedAt DateTime @updatedAt @default(now())
 }
 
 model Campaign {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade, onUpdate: NoAction)
  code String
  name String
  active Boolean @default(true)
@@ -2107,8 +2107,8 @@ model BookingAttribution {
  requestId String @id @db.Uuid
  companyId String @db.Uuid
  campaignId String @db.Uuid
- request BookingRequest @relation(fields:[requestId,companyId],references:[id,companyId],onDelete:Restrict)
- campaign Campaign @relation(fields:[campaignId,companyId],references:[id,companyId],onDelete:Restrict)
+ request BookingRequest @relation(fields:[requestId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
+ campaign Campaign @relation(fields:[campaignId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  utmSource String
  utmMedium String
  utmCampaign String
@@ -2122,10 +2122,10 @@ model BookingAttribution {
 
 model BusinessExpense {
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitBusinessExpense",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitBusinessExpense",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "BusinessExpense_unit_company_fk")
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict, onUpdate: NoAction)
  idempotencyKey String
  requestHash String
  amountCents Int
@@ -2137,7 +2137,7 @@ model BusinessExpense {
  incurredOn DateTime @db.Date
  paidAt DateTime
  cashSessionId String? @db.Uuid
- cashSession PosCashSession? @relation(fields:[cashSessionId,companyId],references:[id,companyId],onDelete:Restrict)
+ cashSession PosCashSession? @relation(fields:[cashSessionId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  reverseOfId String? @db.Uuid
  reverseOf BusinessExpense? @relation("ExpenseReverse",fields:[reverseOfId,companyId],references:[id,companyId],onDelete:Restrict,onUpdate:NoAction)
  reversedBy BusinessExpense? @relation("ExpenseReverse")
@@ -2153,18 +2153,18 @@ model BusinessExpense {
 
 model ReviewSettings {
  companyId String @id @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade, onUpdate: NoAction)
  publicEnabled Boolean @default(false)
- updatedAt DateTime @updatedAt
+ updatedAt DateTime @updatedAt @default(now())
 }
 model VerifiedReview {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict, onUpdate: NoAction)
  saleId String @db.Uuid
- sale PosSale @relation(fields:[saleId,companyId],references:[id,companyId],onDelete:Restrict)
+ sale PosSale @relation(fields:[saleId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  customerId String @db.Uuid
- customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict)
+ customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  actorId String @db.Uuid
  idempotencyKey String
  requestHash String
@@ -2181,19 +2181,19 @@ model ReviewVisibility {
  @@unique([reviewId,companyId])
  reviewId String @id @db.Uuid
  companyId String @db.Uuid
- review VerifiedReview @relation(fields:[reviewId,companyId],references:[id,companyId],onDelete:Restrict)
+ review VerifiedReview @relation(fields:[reviewId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  publicConsent Boolean @default(false)
  textHidden Boolean @default(false)
- updatedAt DateTime @updatedAt
+ updatedAt DateTime @updatedAt @default(now())
 }
 
 model SharedResource {
  unitId String? @db.Uuid
- unit BusinessUnit? @relation("UnitSharedResource",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
+ unit BusinessUnit? @relation("UnitSharedResource",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "SharedResource_unit_company_fk")
  uses ResourceUse[]
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict, onUpdate: NoAction)
  name String
  kind String
  active Boolean @default(true)
@@ -2208,16 +2208,16 @@ model ServiceResourceLink {
  serviceId String @db.Uuid
  resourceId String @db.Uuid
  companyId String @db.Uuid
- service Service @relation(fields:[serviceId,companyId],references:[id,companyId],onDelete:Restrict)
- resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict)
+ service Service @relation(fields:[serviceId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
+ resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  @@id([serviceId,resourceId,companyId])
 }
 model BookingResourceReservation {
  itemId String @db.Uuid
  resourceId String @db.Uuid
  companyId String @db.Uuid
- item BookingRequestItem @relation(fields:[itemId,companyId],references:[id,companyId],onDelete:Restrict)
- resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict)
+ item BookingRequestItem @relation(fields:[itemId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
+ resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  @@id([itemId,resourceId,companyId])
  @@index([companyId,resourceId])
 }
@@ -2225,7 +2225,7 @@ model ResourceBlock {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  resourceId String @db.Uuid
- resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict)
+ resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  startsAt DateTime
  endsAt DateTime
  active Boolean @default(true)
@@ -2240,8 +2240,8 @@ model ResourceUse {
  lineId String @db.Uuid
  resourceId String @db.Uuid
  companyId String @db.Uuid
- line PosSaleLine @relation(fields:[lineId,companyId],references:[id,companyId],onDelete:Restrict)
- resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict)
+ line PosSaleLine @relation(fields:[lineId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
+ resource SharedResource @relation(fields:[resourceId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  startsAt DateTime
  expectedEndsAt DateTime
  endedAt DateTime?
@@ -2252,7 +2252,7 @@ model ResourceUse {
 model IntakeForm {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
- company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Restrict, onUpdate: NoAction)
  name String
  active Boolean @default(false)
  // The deferred current-revision FK is enforced by SQL migration, avoiding a Prisma insertion cycle.
@@ -2266,7 +2266,7 @@ model IntakeRevision {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  formId String @db.Uuid
- form IntakeForm @relation(fields:[formId,companyId],references:[id,companyId],onDelete:Restrict)
+ form IntakeForm @relation(fields:[formId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  version Int
  definition Json
  definitionDigest String
@@ -2280,11 +2280,11 @@ model IntakeAssignment {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  requestId String @db.Uuid
- request BookingRequest @relation(fields:[requestId,companyId],references:[id,companyId],onDelete:Restrict)
+ request BookingRequest @relation(fields:[requestId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  customerId String @db.Uuid
- customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict)
+ customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  revisionId String @db.Uuid
- revision IntakeRevision @relation(fields:[revisionId,companyId],references:[id,companyId],onDelete:Restrict)
+ revision IntakeRevision @relation(fields:[revisionId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  actorId String @db.Uuid
  createdAt DateTime @default(now())
  response IntakeResponse?
@@ -2296,7 +2296,7 @@ model IntakeResponse {
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  assignmentId String @db.Uuid
- assignment IntakeAssignment @relation(fields:[assignmentId,companyId],references:[id,companyId],onDelete:Restrict)
+ assignment IntakeAssignment @relation(fields:[assignmentId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  actorId String @db.Uuid
  contentDigest String
  consentMethod String
@@ -2312,7 +2312,7 @@ model IntakeResponse {
 model IntakeResponsePayload {
  responseId String @id @db.Uuid
  companyId String @db.Uuid
- response IntakeResponse @relation(fields:[responseId,companyId],references:[id,companyId],onDelete:Restrict)
+ response IntakeResponse @relation(fields:[responseId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  ciphertext String
  attachment IntakeResponseAttachment?
  @@unique([responseId,companyId])
@@ -2330,10 +2330,10 @@ model IntakeResponseAttachment {
 model IntakeResponseAccess {
  responseId String @id @db.Uuid
  companyId String @db.Uuid
- response IntakeResponse @relation(fields:[responseId,companyId],references:[id,companyId],onDelete:Restrict)
+ response IntakeResponse @relation(fields:[responseId,companyId],references:[id,companyId],onDelete:Restrict, onUpdate: NoAction)
  professionalConsent Boolean @default(false)
  professionalMembershipIds String[] @default([]) @db.Uuid
- updatedAt DateTime @updatedAt
+ updatedAt DateTime @updatedAt @default(now())
  @@unique([responseId,companyId])
 }
 
@@ -2355,7 +2355,7 @@ model TeamInvitation {
  revokedAt DateTime?
  deliveryStatus String @default("PENDING")
  createdAt DateTime @default(now())
- company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade, onUpdate: NoAction)
  issuer Membership @relation("TeamInvitationIssuer",fields:[createdByMembershipId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
  acceptedMember Membership? @relation("TeamInvitationAcceptance",fields:[acceptedMembershipId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction)
  @@index([companyId,id])
@@ -2395,7 +2395,7 @@ model BusinessUnit {
  activatedAt DateTime?
  archivedAt DateTime?
  createdAt DateTime @default(now())
- updatedAt DateTime @updatedAt
+ updatedAt DateTime @updatedAt @default(now())
  company Company @relation(fields:[companyId],references:[id],onDelete:Cascade,onUpdate:NoAction)
  @@unique([id,companyId])
  @@unique([companyId,slug])

@@ -88,7 +88,7 @@ try {
   const child = spawnSync(
     process.execPath,
     process.argv.includes('--release-schema')
-      ? ['scripts/ops/check-release-schema.mjs']
+      ? ['scripts/ops/check-release-schema.mjs', ...process.argv.slice(2).filter(arg => arg !== '--release-schema')]
       : process.argv.includes('--integrated')
       ? ['scripts/qa/integrated.mjs', ...process.argv.slice(2).filter(a => a !== '--integrated')]
       : ['node_modules/vitest/vitest.mjs', 'run', '--config', 'vitest.config.native.ts', ...process.argv.slice(2)],
