@@ -4,7 +4,14 @@ Início: 06/11/2026. Base API e261ebd / Web 18634eb, develop.
 Entrega integrada: sem push intermediário; QA oficial será independente após publicação.
 PROD/main preservados. Sem cobranças reais ou mensagens a clientes reais.
 
-A etapa mais recente está no [registro de agenda e histórico](#retomada-em-10122026--identidade-na-agenda-e-histórico-autorizado).
+A etapa mais recente está no [relatório de pagamentos e notificações](HOMOLOGACAO_PAGAMENTOS_NOTIFICACOES_2026.md).
+
+## 12/12/2026 — homologação técnica de pagamentos e notificações
+
+- **Implementado.** A API valida a paginação e o vínculo das faturas Mercado Pago nos dois sistemas de cobrança, preserva o estado atual do Asaas diante de webhooks fora de ordem e protege o crédito de clube contra aprovações atrasadas após estorno. A migration 65 permite o registro do estorno sem liquidação local. O worker revalida a preferência de comunicação antes do transporte. Commits `141bfbc` e `f991eca`.
+- **Validado localmente.** Unitários, HTTP E2E, PostgreSQL 16, lint, builds e testes de release. O ensaio de publicação restaurou a base efêmera com 64 migrations e comparou o catálogo após a aplicação da 65. No teste com transporte controlado, uma aprovação concorrente produziu uma entrega aceita e a desativação posterior do canal impediu uma segunda entrega já na fila.
+- **Publicado anteriormente em DEV.** Health confirma API `0c0db5b` e Web `d069c3b`; o Actions da API confirmou 64 migrations. O novo lote requer evidência restaurada atual do ledger 64 para publicação. A captura anterior ocorreu antes da migration 64.
+- **Homologação externa pendente.** Faltam contas oficiais de teste e destinos controlados autorizados para os ensaios neste lote. A classificação por integração e as jornadas ainda abertas estão no [relatório técnico](HOMOLOGACAO_PAGAMENTOS_NOTIFICACOES_2026.md).
 
 ## Estado em 09/12/2026
 
