@@ -84,3 +84,9 @@ O ensaio com 37e8753 confirmou a recomposição após a terceira venda e estorno
 O piso de rollback continua exigindo um artefato compatível quando existem
 carteiras sem venda, assinaturas CARD ou reservas condicionadas.
 Nenhuma migration histórica foi editada.
+
+O CI executa PostgreSQL 16.16. A comparação em 16.15 e 16.16 confirmou que
+as mesmas constraints podem aparecer em ordens diferentes quando dois tipos
+compartilham um nome truncado pelo PostgreSQL. A definição completa
+desempata a ordenação sem descartar nenhuma constraint. Os catálogos das
+duas versões geraram os mesmos digests para as duas etapas.

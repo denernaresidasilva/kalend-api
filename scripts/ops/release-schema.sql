@@ -51,4 +51,6 @@ WITH relations AS (
       pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid))
     FROM relations r JOIN pg_policy p ON p.polrelid = r.oid
 )
-SELECT kind, name, definition FROM definitions ORDER BY kind COLLATE "C", name COLLATE "C"
+-- Different constraint types can share a name after PostgreSQL truncates it.
+SELECT kind, name, definition FROM definitions
+ORDER BY kind COLLATE "C", name COLLATE "C", definition::text COLLATE "C"

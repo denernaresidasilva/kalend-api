@@ -9,9 +9,12 @@ export const checkpoints = JSON.parse(
   readFileSync(new URL('./release-schema.json', import.meta.url), 'utf8'),
 );
 
-export async function readStructure(client) {
+export async function readCatalog(client) {
   await client.query('SET LOCAL search_path = pg_catalog');
-  const { rows } = await client.query(catalogQuery);
+  return (await client.query(catalogQuery)).rows;
+}
+
+export function summarizeCatalog(rows) {
   const groups = Object.groupBy(rows, ({ kind }) => kind);
   return Object.fromEntries(
     Object.entries(groups).map(([kind, objects]) => [
@@ -35,4 +38,8 @@ export function checkStructure(ledger, structure) {
   );
   if (changed.length)
     throw Error(`RELEASE_SCHEMA_DRIFT: ${changed.join(', ')}`);
+}
+
+export async function readStructure(client) {
+  return summarizeCatalog(await readCatalog(client));
 }

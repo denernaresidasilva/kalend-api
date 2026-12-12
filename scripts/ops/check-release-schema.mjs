@@ -6,7 +6,12 @@ import { Client } from 'pg';
 import { nativeTarget } from '../../test/support/native-postgres.ts';
 import { migrationFiles } from './dev-backup-policy.mjs';
 import { verifyComplete } from './dev-ledger.mjs';
-import { checkStructure, readStructure } from './release-schema.mjs';
+import {
+  checkStructure,
+  readCatalog,
+  readStructure,
+  summarizeCatalog,
+} from './release-schema.mjs';
 
 const target = nativeTarget();
 const client = new Client({ connectionString: target.connectionString });
@@ -33,8 +38,14 @@ async function snapshot(expected) {
       FROM public."_prisma_migrations"
       WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name`);
     const ledger = verifyComplete(rows, expected);
-    const structure = await readStructure(client);
-    if (!report) checkStructure(ledger, structure);
+    const catalog = await readCatalog(client);
+    const structure = summarizeCatalog(catalog);
+    if (report)
+      writeFileSync(
+        join(scratch, `catalog-${rows.length}.json`),
+        JSON.stringify(catalog, null, 2),
+      );
+    else checkStructure(ledger, structure);
     return [ledger, structure];
   } finally {
     await client.query('ROLLBACK');

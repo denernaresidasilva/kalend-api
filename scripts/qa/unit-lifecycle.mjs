@@ -111,7 +111,10 @@ export async function runUnitLifecycleSmoke(root){
   await page.getByLabel('Profissional do agendamento',{exact:true}).selectOption(bookablePro.id);
   await page.getByLabel('Início do agendamento',{exact:true}).fill(localStart);
   const bookingForm = page.locator('form').filter({has:page.getByRole('button',{name:'Confirmar agendamento interno',exact:true})});
-  await bookingForm.getByRole('checkbox').check();
+  await bookingForm.getByRole('checkbox', {
+    name: 'O cliente concordou com o agendamento e recebeu as informações sobre os termos e a privacidade.',
+    exact: true,
+  }).check();
   const confirmed=expectResponse(page,r=>r.url()===identity.api+'/booking/requests/internal'&&r.request().method()==='POST');
   await bookingForm.getByRole('button',{name:'Confirmar agendamento interno',exact:true}).click();
   const confirmedResponse=await confirmed;
