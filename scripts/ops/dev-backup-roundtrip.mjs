@@ -25,6 +25,12 @@ const bootstrapRole = 'kalend_restore_bootstrap';
 const restoreRole = 'kalend_restore_reader';
 const restoreDatabase = 'kalend_restore_verified';
 const restorePort = '55432'; // Private socket directory per attempt, with TCP disabled.
+const restoredConstraintDigests = new Map([
+  ['6b2672b955d676a9f2bb161a88730937edd3346a7202852bbeee5e52b7d2f55c',
+    '13297d51a1555ce5ec7e0e4c3c6ac0d23e7805114ac1f0c27233c98c24231554'],
+  ['3247e4f64d86938426e4f3f634881550be23329bafabae729f00c38557c03404',
+    '77fee40aa079aac44484f3c2fe50badfcea4f8cb9ecb929109deab3161064da1'],
+]);
 
 export async function hashDump(path) {
   const hash = createHash('sha256');
@@ -39,11 +45,11 @@ async function fingerprint(client, expectedLedger, restored = false) {
   await client.query('SET LOCAL row_security = off');
   const structure = await readStructure(client);
   if (restored) {
-    // PostgreSQL reparses 13 CHECK expressions with differently grouped ANDs.
-    // Accept the exact restored catalog established by the 63-migration rehearsal.
+    // PostgreSQL reparses CHECK expressions with differently grouped ANDs.
+    // Accept only the exact restored catalog reviewed for the source ledger.
+    const constraintDigest = restoredConstraintDigests.get(expectedLedger);
     if (
-      structure.constraint?.digest !==
-        '13297d51a1555ce5ec7e0e4c3c6ac0d23e7805114ac1f0c27233c98c24231554' ||
+      !constraintDigest || structure.constraint?.digest !== constraintDigest ||
       structure.constraint.count !==
         checkpoints[expectedLedger]?.constraint.count
     )

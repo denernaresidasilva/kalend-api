@@ -22,7 +22,8 @@ export function mayTransition(from: string, to: Settlement['status']) {
   if (from === to || from === 'REFUNDED' || from === 'CANCELLED') return false;
   if (from === 'REFUND_REVIEW') return to === 'REFUNDED';
   if (from === 'APPROVED') return to === 'REFUNDED' || to === 'REFUND_REVIEW';
-  if (from === 'DECLINED') return to === 'APPROVED' || to === 'CANCELLED';
+  if (from === 'DECLINED')
+    return to === 'APPROVED' || to === 'CANCELLED' || to === 'REFUNDED' || to === 'REFUND_REVIEW';
   return !(from === 'PROCESSING' && to === 'PENDING');
 }
 // Internal only. The caller supplies the gateway read-back, never an HTTP body.
@@ -86,8 +87,8 @@ export async function recordSettlement(
   if (previous && !increased && !mayTransition(previous.status, e.status))
     return previous;
   const refund = e.status === 'REFUNDED' || e.status === 'REFUND_REVIEW';
-  if (refund && !previous?.paidAt)
-    throw new ConflictException('Estorno sem liquidação original.');
+  // A verified reversal may arrive before the approval webhook. Record it
+  // without a local settlement or wallet so a delayed approval cannot fund it.
   if (
     !refund &&
     (cycle.status !== 'DUE' ||

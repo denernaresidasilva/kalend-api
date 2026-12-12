@@ -285,47 +285,16 @@ export class ClubRecurring {
       throw new ConflictException('Contrato divergente.');
     await this.apply(companyId, c, current);
     if (current.status !== 'ACTIVE') return { checked: 0 };
-    const response = await request(
-      'https://api.mercadopago.com/authorized_payments/search?preapproval_id=' +
-        externalId +
-        '&limit=100',
-      { Authorization: 'Bearer ' + c.credentials },
-    );
-    if (
-      !Array.isArray(response.results) ||
-      response.paging?.total > 100 ||
-      response.results.length > 100
-    )
-      throw new ConflictException('Histórico de faturas incompleto.');
-    type Invoice = {
-      preapproval_id: string;
-      payment?: { id?: string };
-      debit_date: string;
-    };
-    const rows: Invoice[] = response.results;
-    let checked = 0;
-    for (const row of rows.sort(
-      (x, y) => Date.parse(x.debit_date) - Date.parse(y.debit_date),
-    )) {
-      if (row.preapproval_id !== externalId)
-        throw new ConflictException('Fatura de outro contrato.');
-      if (!row.payment?.id) continue;
-      const paymentId = id(row.payment.id);
-      const event = await provider.getPayment(paymentId, c);
-      if (
-        event.externalPaymentId !== paymentId ||
-        event.externalReference !== a.id
-      )
+    const payments = await provider.listSubscriptionPayments(externalId, c);
+    for (const event of payments) {
+      if (event.externalReference !== a.id)
         throw new ConflictException('Pagamento divergente.');
       await this.apply(companyId, c, {
         ...event,
-        externalSubscriptionId: externalId,
         type: 'subscription_authorized_payment',
-        periodStart: row.debit_date,
       });
-      checked++;
     }
-    return { checked };
+    return { checked: payments.length };
   }
   async stop(actor: Operator, subscriptionId: string) {
     const { companyId } = actor;
@@ -527,6 +496,15 @@ export class ClubRecurring {
           refundedCents: e.refundedAmountCents,
         },
       );
+      if (p.status === 'APPROVED' && old?.status !== 'APPROVED')
+        await queueCustomerEvent(
+          tx,
+          companyId,
+          sub.customerId,
+          'OP_CLIENT_SUBSCRIPTION_PAID',
+          p.id,
+          { __clientCycleId: cycleId, servico: sub.definition.name },
+        );
       if (p.status === 'DECLINED' && sub.customer.userId) {
         await tx.notification.createMany({
           data: [

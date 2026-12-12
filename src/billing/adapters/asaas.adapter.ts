@@ -109,6 +109,8 @@ export class AsaasAdapter implements GatewayProvider {
     c: GatewayContext,
   ): Promise<VerifiedEvent> {
     const r = await this.api(c, `/payments/${id(externalId)}`);
+    if (id(r.id) !== externalId)
+      throw new BadRequestException('GATEWAY_REFERENCE_MISMATCH');
     const map: Record<string, VerifiedEvent['status']> = {
       PENDING: 'PENDING',
       AWAITING_RISK_ANALYSIS: 'PENDING',
@@ -234,8 +236,8 @@ export class AsaasAdapter implements GatewayProvider {
       throw new BadRequestException('WEBHOOK_INVALID_BODY');
     if (e.event.startsWith('PAYMENT_') && e.payment?.id) {
       event = await this.getPayment(id(e.payment.id), c);
-      if (e.event.includes('CHARGEBACK'))
-        event = { ...event, status: 'FAILED' };
+      if (event.type.startsWith('chargeback:'))
+        return [{ ...event, eventId: e.id }];
       if (
         e.event === 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED' &&
         event.status === 'PENDING'
@@ -287,6 +289,9 @@ export class AsaasAdapter implements GatewayProvider {
         'PAYMENT_REFUND_IN_PROGRESS',
         'PAYMENT_DELETED',
         'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED',
+        'PAYMENT_CHARGEBACK_REQUESTED',
+        'PAYMENT_CHARGEBACK_DISPUTE',
+        'PAYMENT_AWAITING_CHARGEBACK_REVERSAL',
         'SUBSCRIPTION_CREATED',
         'SUBSCRIPTION_UPDATED',
         'SUBSCRIPTION_INACTIVATED',

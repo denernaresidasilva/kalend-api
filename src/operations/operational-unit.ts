@@ -35,7 +35,12 @@ export async function operationalBinding(db:OperationalUnitDb,event:string,compa
   unitId=(await db.posPackageUse.findFirst({where:{id:v.__packageUseId,companyId,session:{wallet:{customerId}}},select:{line:{select:{sale:{select:{unitId:true}}}}}}))?.line.sale.unitId;
  }else if(event==='OP_CLIENT_SUBSCRIPTION_PAID'){
   if(!operationalUuid(v.__clientCycleId))return null;
-  unitId=(await db.posClientSubscriptionCycle.findFirst({where:{id:v.__clientCycleId,companyId,subscription:{customerId}},select:{sourceWallet:{select:{sourceSale:{select:{unitId:true}}}}}}))?.sourceWallet?.sourceSale?.unitId;
+  const cycle = await db.posClientSubscriptionCycle.findFirst({
+    where: { id: v.__clientCycleId, companyId, subscription: { customerId } },
+    select: { sourceWallet: { select: { sourceSale: { select: { unitId: true } }, paymentId: true } } },
+  });
+  if (cycle?.sourceWallet?.paymentId) return { unitId: null, unitBound: false };
+  unitId = cycle?.sourceWallet?.sourceSale?.unitId;
  }else return null; // No customer source is invented for an unimplemented staff-only event.
  if(unitId===undefined)return null;
  const unit=await db.businessUnit.findFirst({where:{companyId,archivedAt:null,activatedAt:{not:null},...(unitId?{id:unitId}:{isDefault:true}),...(event==='OP_WAITLIST_AVAILABLE'?{active:true}:{})},select:{slug:true,company:{select:{slug:true}}}});

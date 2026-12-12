@@ -451,6 +451,42 @@ import {
   recordSettlement,
   type Settlement,
 } from '../src/operations/cycle-payment.js';
+it.each(['REFUNDED', 'REFUND_REVIEW'] as const)(
+  'records an out-of-order %s without funding a club cycle on delayed approval',
+  async (reversal) => {
+    const customer = await loyaltyCustomer();
+    const definition = await clubDefinition();
+    const now = new Date();
+    const subscription = await db.posClientSubscription.create({ data: {
+      companyId: a.id, customerId: customer.customer.id, definitionId: definition.id, nextRenewalAt: now,
+    } });
+    const cycle = await db.posClientSubscriptionCycle.create({ data: {
+      companyId: a.id, subscriptionId: subscription.id, ordinal: 1,
+      startsAt: now, endsAt: new Date(+now + 86400000),
+    } });
+    const reference = randomUUID();
+    const settle = (status: Settlement['status'], ref = reference) => db.$transaction(tx =>
+      recordSettlement(tx, actor(), cycle.id, {
+        reference: ref, amountCents: 9900, currency: 'BRL', status,
+        ...(status === 'REFUND_REVIEW' ? { refundedCents: 1500 } : {}),
+      }),
+    );
+    await settle('DECLINED');
+    await settle(reversal);
+    await Promise.all([settle('APPROVED'), settle(reversal), settle('APPROVED')]);
+    expect(await db.clientCyclePayment.findUniqueOrThrow({
+      where: { channel_reference: { channel: 'MERCADO_PAGO', reference } },
+    })).toMatchObject({ status: reversal, paidAt: null, refundedCents: reversal === 'REFUNDED' ? 9900 : 1500 });
+    expect(await db.posClientSubscriptionCycle.findUniqueOrThrow({ where: { id: cycle.id } })).toMatchObject({
+      status: 'DUE', sourceWalletId: null, paidAt: null,
+    });
+    expect(await db.posPackageWallet.count()).toBe(0);
+    const recovery = randomUUID();
+    await Promise.all([settle('APPROVED', recovery), settle('APPROVED', recovery)]);
+    expect(await db.posPackageWallet.count()).toBe(1);
+    expect(await db.posPackageSession.count()).toBe(1);
+  },
+);
 it('card cycles isolate merchants and grant once under concurrent retries, rollback and refund', async () => {
   const c = await loyaltyCustomer(),
     def = await clubDefinition(),
@@ -626,14 +662,20 @@ it('HTTP signed card cycles verify the provider, decline, retry concurrently and
   const c = await waitingCustomer(),
     def = await clubDefinition(),
     now = new Date();
-  await db.companyCommunicationTemplate.create({
-    data: {
+  await db.companyCommunicationTemplate.createMany({
+    data: [{
       companyId: a.id,
       event: 'OP_CLIENT_SUBSCRIPTION_DECLINED',
       channel: 'PUSH',
       enabled: true,
       content: { title: 'Mensalidade', text: 'Recusa em {{servico}}' },
-    },
+    }, {
+      companyId: a.id,
+      event: 'OP_CLIENT_SUBSCRIPTION_PAID',
+      channel: 'PUSH',
+      enabled: true,
+      content: { title: 'Mensalidade', text: 'Pagamento aprovado em {{servico}}' },
+    }],
   });
   const sub = await db.posClientSubscription.create({
     data: {
@@ -696,7 +738,7 @@ it('HTTP signed card cycles verify the provider, decline, retry concurrently and
       });
     if (url.includes('/authorized_payments/search?'))
       return Response.json({
-        paging: { total: 1 },
+        paging: { offset: 0, total: 1 },
         results: [
           {
             preapproval_id: 'sub1',
@@ -707,6 +749,7 @@ it('HTTP signed card cycles verify the provider, decline, retry concurrently and
       });
     if (url.endsWith('/authorized_payments/42'))
       return Response.json({
+        id: 42,
         preapproval_id: 'sub1',
         payment: { id: 73 },
         debit_date: now.toISOString(),
@@ -810,8 +853,16 @@ it('HTTP signed card cycles verify the provider, decline, retry concurrently and
     expect(
       await operationalRecipient(db as never, queued[0], 'PUSH'),
     ).toBeNull();
+    const confirmations = await db.globalCommunicationOutbox.findMany({
+      where: { event: 'OP_CLIENT_SUBSCRIPTION_PAID' },
+    });
+    expect(confirmations).toHaveLength(1);
+    expect(confirmations[0]).toMatchObject({ companyId: a.id, unitBound: false, unitId: null });
+    expect(await operationalRecipient(db as never, confirmations[0], 'PUSH')).not.toBeNull();
+    expect(await operationalRecipient(db as never, { ...confirmations[0], companyId: b.id }, 'PUSH')).toBeNull();
     state = 'refunded';
     await send().expect(201);
+    expect(await operationalRecipient(db as never, confirmations[0], 'PUSH')).toBeNull();
     expect((await db.posPackageWallet.findFirstOrThrow()).status).toBe(
       'SUSPENDED',
     );

@@ -264,6 +264,25 @@ it('Asaas webhook configuration subscribes to partial and in-progress refund lif
   expect(JSON.parse(network.mock.calls[0][1].body).events).toContain(
     'PAYMENT_REFUND_IN_PROGRESS',
   );
+  expect(JSON.parse(network.mock.calls[0][1].body).events).toEqual(
+    expect.arrayContaining([
+      'PAYMENT_CHARGEBACK_REQUESTED',
+      'PAYMENT_CHARGEBACK_DISPUTE',
+      'PAYMENT_AWAITING_CHARGEBACK_REVERSAL',
+    ]),
+  );
+});
+it.each([
+  ['PAYMENT_CHARGEBACK_REQUESTED', 'RECEIVED', 'APPROVED', 'PAYMENT_CHARGEBACK_REQUESTED'],
+  ['PAYMENT_CONFIRMED', 'CHARGEBACK_DISPUTE', 'FAILED', 'chargeback:CHARGEBACK_DISPUTE'],
+] as const)('Asaas uses the current payment for a delayed %s notification', async (notification, remoteStatus, status, type) => {
+  reply({ id: 'pay_current', status: remoteStatus, value: 99 });
+  const events = await new AsaasAdapter().verifyWebhook(
+    Buffer.from(JSON.stringify({ id: 'evt_delayed', event: notification, payment: { id: 'pay_current' } })),
+    { 'asaas-access-token': context.webhookSecret },
+    context,
+  );
+  expect(events).toMatchObject([{ eventId: 'evt_delayed', status, type }]);
 });
 it('Asaas recurring mandate has explicit plan interval/reference and cancellation uses DELETE', async () => {
   reply({ data: [{ id: 'cus_1' }] });
@@ -313,6 +332,46 @@ it('Mercado Pago signature binds query data.id and request id, then fetches paym
   await expect(
     adapter.verifyWebhook(raw, h, context, { 'data.id': '456' }),
   ).rejects.toThrow();
+});
+const mercadoPagoContract = {
+  paymentId: 'payment-1',
+  externalPaymentId: null,
+  externalCheckoutId: null,
+  externalSubscriptionId: 'sub_fixture',
+};
+const mercadoPagoInvoice = {
+  id: 20,
+  preapproval_id: 'sub_fixture',
+  debit_date: '2026-12-10T12:30:00.000Z',
+  payment: { id: 123 },
+};
+it('Mercado Pago reconciliation uses documented invoice pagination and confirms the payment by ID', async () => {
+  reply({ id: 'sub_fixture', status: 'authorized' });
+  reply({ paging: { offset: 0, total: 16 }, results: Array.from({ length: 15 }, (_, index) => ({ id: index + 1, preapproval_id: 'sub_fixture' })) });
+  reply({ paging: { offset: 15, total: 16 }, results: [mercadoPagoInvoice] });
+  reply({ id: 123, live_mode: false, status: 'approved', transaction_amount: 99, currency_id: 'BRL' });
+  await expect(new MercadoPagoAdapter().reconcile(mercadoPagoContract, context)).resolves.toMatchObject([
+    { kind: 'subscription', externalSubscriptionId: 'sub_fixture' },
+    { externalPaymentId: '123', externalSubscriptionId: 'sub_fixture', periodStart: mercadoPagoInvoice.debit_date, status: 'APPROVED' },
+  ]);
+  expect(network.mock.calls.map(([url]) => url.pathname + url.search)).toEqual([
+    '/preapproval/sub_fixture',
+    '/authorized_payments/search?preapproval_id=sub_fixture&offset=0&limit=15',
+    '/authorized_payments/search?preapproval_id=sub_fixture&offset=15&limit=15',
+    '/v1/payments/123',
+  ]);
+});
+it('Mercado Pago reconciliation rejects a foreign contract before consulting its payment', async () => {
+  reply({ id: 'sub_fixture', status: 'authorized' });
+  reply({ paging: { offset: 0, total: 1 }, results: [{ ...mercadoPagoInvoice, preapproval_id: 'sub_merchant' }] });
+  await expect(new MercadoPagoAdapter().reconcile(mercadoPagoContract, context)).rejects.toThrow('GATEWAY_REFERENCE_MISMATCH');
+  expect(network).toHaveBeenCalledTimes(2);
+});
+it('Mercado Pago refuses invoice bindings that disagree with the verified payment metadata', async () => {
+  reply({ id: 'sub_fixture', status: 'authorized' });
+  reply({ paging: { offset: 0, total: 1 }, results: [mercadoPagoInvoice] });
+  reply({ id: 123, live_mode: false, status: 'approved', transaction_amount: 99, currency_id: 'BRL', metadata: { preapproval_id: 'sub_merchant' } });
+  await expect(new MercadoPagoAdapter().reconcile(mercadoPagoContract, context)).rejects.toThrow('GATEWAY_REFERENCE_MISMATCH');
 });
 it.each(['SANDBOX', 'PRODUCTION'] as const)(
   'PagBank %s validates ECDSA payload and fetches charge from fixed host',

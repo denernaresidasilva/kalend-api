@@ -110,6 +110,8 @@ export class MercadoPagoAdapter implements GatewayProvider {
     c: GatewayContext,
   ): Promise<VerifiedEvent> {
     const r = await this.api(c, `/v1/payments/${id(externalId)}`);
+    if (id(r.id) !== externalId)
+      throw new BadRequestException('GATEWAY_REFERENCE_MISMATCH');
     live(r.live_mode, c);
     const map: Record<string, VerifiedEvent['status']> = {
       pending: 'PENDING',
@@ -150,6 +152,8 @@ export class MercadoPagoAdapter implements GatewayProvider {
     c: GatewayContext,
   ): Promise<SubscriptionEvent> {
     const r = await this.api(c, `/preapproval/${id(externalId)}`);
+    if (id(r.id) !== externalId)
+      throw new BadRequestException('GATEWAY_REFERENCE_MISMATCH');
     const status =
       r.status === 'cancelled'
         ? 'CANCELED'
@@ -179,6 +183,45 @@ export class MercadoPagoAdapter implements GatewayProvider {
       status: 'cancelled',
     });
   }
+  private async invoicePayment(invoice: Remote, c: GatewayContext) {
+    const subscriptionId = id(invoice.preapproval_id);
+    if (invoice.payment?.id == null) return null;
+    const payment = await this.getPayment(id(invoice.payment.id), c);
+    if (payment.externalSubscriptionId && payment.externalSubscriptionId !== subscriptionId)
+      throw new BadRequestException('GATEWAY_REFERENCE_MISMATCH');
+    return {
+      ...payment,
+      externalSubscriptionId: subscriptionId,
+      periodStart: invoice.debit_date,
+    };
+  }
+  async listSubscriptionPayments(externalId: string, c: GatewayContext): Promise<VerifiedEvent[]> {
+    const subscriptionId = id(externalId);
+    const payments: VerifiedEvent[] = [];
+    const limit = 15;
+    for (let offset = 0; offset < 1500;) {
+      const page = await this.api(
+        c,
+        `/authorized_payments/search?preapproval_id=${subscriptionId}&offset=${offset}&limit=${limit}`,
+      );
+      const { total, offset: returnedOffset } = page.paging ?? {};
+      if (!Number.isSafeInteger(total) || total < 0 || returnedOffset !== offset ||
+          !Array.isArray(page.results) || page.results.length > limit)
+        throw new ServiceUnavailableException('RECONCILIATION_INVALID_PAGE');
+      for (const invoice of page.results) {
+        if (id(invoice.preapproval_id) !== subscriptionId)
+          throw new BadRequestException('GATEWAY_REFERENCE_MISMATCH');
+        const payment = await this.invoicePayment(invoice, c);
+        if (payment) payments.push(payment);
+      }
+      offset += page.results.length;
+      if (offset >= total)
+        return payments.sort((a, b) => Date.parse(a.periodStart ?? '') - Date.parse(b.periodStart ?? ''));
+      if (!page.results.length)
+        throw new ServiceUnavailableException('RECONCILIATION_INVALID_PAGE');
+    }
+    throw new ServiceUnavailableException('RECONCILIATION_PAGINATION_REQUIRED');
+  }
   async reconcile(
     i: {
       paymentId: string;
@@ -190,27 +233,11 @@ export class MercadoPagoAdapter implements GatewayProvider {
   ): Promise<ProviderEvent[]> {
     if (i.externalPaymentId)
       return [await this.getPayment(i.externalPaymentId, c)];
-    if (i.externalSubscriptionId) {
-      const r = await this.api(
-        c,
-        `/authorized_payments/search?preapproval_id=${id(i.externalSubscriptionId)}&limit=100`,
-      );
-      if (r.paging?.total > 100)
-        throw new ServiceUnavailableException(
-          'RECONCILIATION_PAGINATION_REQUIRED',
-        );
-      const events: ProviderEvent[] = [
+    if (i.externalSubscriptionId)
+      return [
         await this.getSubscription(i.externalSubscriptionId, c),
+        ...await this.listSubscriptionPayments(i.externalSubscriptionId, c),
       ];
-      for (const p of r.results ?? [])
-        if (p.payment?.id)
-          events.push({
-            ...(await this.getPayment(id(p.payment.id), c)),
-            externalSubscriptionId: i.externalSubscriptionId,
-            periodStart: p.debit_date,
-          });
-      return events;
-    }
     const r = await this.api(
       c,
       `/v1/payments/search?external_reference=${id(i.paymentId)}&limit=100`,
@@ -253,12 +280,11 @@ export class MercadoPagoAdapter implements GatewayProvider {
       event = await this.getSubscription(resource, c);
     else if (e.type === 'subscription_authorized_payment') {
       const r = await this.api(c, `/authorized_payments/${resource}`);
-      if (!r.payment?.id) return [];
-      event = {
-        ...(await this.getPayment(id(r.payment.id), c)),
-        externalSubscriptionId: id(r.preapproval_id),
-        periodStart: r.debit_date,
-      };
+      if (id(r.id) !== resource)
+        throw new BadRequestException('GATEWAY_REFERENCE_MISMATCH');
+      const payment = await this.invoicePayment(r, c);
+      if (!payment) return [];
+      event = payment;
     } else return [];
     return [
       { ...event, eventId: `${id(e.id)}:${e.action ?? e.type}`, type: e.type },

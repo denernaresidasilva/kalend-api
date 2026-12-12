@@ -19,12 +19,14 @@ export function gatewayName(value: string): Gateway {
 }
 @Injectable()
 export class GatewayRegistry {
-  private readonly providers: Record<Gateway, GatewayProvider> = {
+  private readonly providers = {
     MERCADO_PAGO: new MercadoPagoAdapter(),
     STRIPE: new StripeAdapter(),
     PAGBANK: new PagBankAdapter(),
     ASAAS: new AsaasAdapter(),
-  };
+  } satisfies Record<Gateway, GatewayProvider>;
+  get(gateway: 'MERCADO_PAGO'): MercadoPagoAdapter;
+  get(gateway: Gateway): GatewayProvider;
   get(gateway: Gateway): GatewayProvider {
     return this.providers[gateway];
   }
