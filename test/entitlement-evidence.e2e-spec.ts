@@ -214,8 +214,9 @@ describe('commercial entitlement evidence (real Prisma and embedded PGlite Postg
   ) {
     const { s, p } = await pending(gateway);
     // Anchor expiry explicitly: subtracting 30 days is not a calendar month.
-    const end = expired ? new Date(Date.now() - 3600000) : nextPeriod(new Date(), 'MONTHLY');
-    const start = expired ? new Date(end) : new Date();
+    const now = new Date();
+    const end = expired ? new Date(now.getTime() - 3600000) : nextPeriod(now, 'MONTHLY');
+    const start = expired ? new Date(end) : now;
     if (expired) {
       const dayOfMonth = start.getUTCDate(); start.setUTCDate(1); start.setUTCMonth(start.getUTCMonth() - 1);
       const lastDay = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate();
