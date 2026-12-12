@@ -4,7 +4,7 @@ import { PaymentsService } from '../src/billing/payments.service.js';
 import { EntitlementsService } from '../src/billing/entitlements.service.js';
 import { nativeTarget } from './support/native-postgres.js';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -14,6 +14,9 @@ import { WebhookProcessor } from '../src/billing/webhook-processor.service.js';
 import { createAdminGrant } from '../src/billing/admin-grant.js';
 import { entitledWhere } from '../src/billing/commercial-policy.js';
 import { nextPeriod } from '../src/common/period.js';
+import { CommunicationEngine } from '../src/communication/engine.js';
+import { NotificationsService } from '../src/notifications/notifications.service.js';
+import { SecretVault } from '../src/billing/secret-vault.js';
 
 const { connectionString: url, directory } = nativeTarget();
 const pool = new Pool({ connectionString: url, max: 6 });
@@ -119,6 +122,7 @@ beforeEach(async () => {
 afterEach(() => {
   expect(fetch).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 afterAll(async () => {
   await db.$disconnect();
@@ -370,6 +374,55 @@ it('chargeback racing an alternative refund revokes every affected paid proof', 
   expect(await access()).toBe(0);
   expect(await db.paymentEvidence.count({ where: { status: 'REVOKED' } })).toBe(2);
   expect(await db.payment.count()).toBe(2);
+});
+
+it('delivers a concurrent SaaS approval once through the scoped worker and honors subsequent company opt-out', async () => {
+  vi.stubEnv('GATEWAY_ENCRYPTION_KEY', randomBytes(32).toString('hex'));
+  const owner = await db.user.create({ data: {
+    name: 'Owner Fixture', email: 'owner-billing@example.test', passwordHash: 'unused',
+  } });
+  await db.membership.create({ data: { companyId, userId: owner.id, role: 'OWNER' } });
+  const cfg = await db.globalCommunicationProvider.create({ data: {
+    provider: 'SMTP', environment: 'SANDBOX', enabled: true, config: {},
+  } });
+  await db.globalCommunicationTemplate.create({ data: {
+    channel: 'EMAIL', event: 'PAYMENT_APPROVED', provider: 'SMTP', enabled: true,
+    content: { subject: 'Pagamento recebido', text: 'Olá {{nome}}, recebemos {{valor}}.' },
+  } });
+  const send = vi.fn().mockResolvedValue('local-transport-receipt');
+  const engine = new CommunicationEngine(db as never, new SecretVault(), {
+    resolveProvider: async () => 'SMTP',
+    deliveryEnvironment: async () => cfg.environment,
+    context: async () => ({ row: cfg, deliveryEnvironment: cfg.environment, config: {}, secret: {} }),
+  } as never, { get: () => ({ send }) } as never);
+  const notifications = new NotificationsService(db as never);
+  const scope = { companyIds: [companyId] };
+  const first = await payment();
+  await Promise.all([event(first, 'APPROVED', 'approval-a'), event(first, 'APPROVED', 'approval-b')]);
+  await notifications.ingest(scope);
+  await engine.expand(scope);
+  await Promise.all([engine.processOne(scope), engine.processOne(scope)]);
+  expect(send).toHaveBeenCalledExactlyOnceWith({}, {}, expect.objectContaining({
+    to: owner.email, subject: 'Pagamento recebido',
+  }));
+  expect(await db.notification.count({ where: { companyId, userId: owner.id, title: 'Pagamento recebido' } })).toBe(1);
+  const accepted = await db.globalCommunicationDelivery.findFirstOrThrow({ where: {
+    outbox: { companyId, businessKey: `PAYMENT_APPROVED:${first.id}` },
+  } });
+  expect(accepted).toMatchObject({ status: 'ACCEPTED', attempts: 1, providerMessageId: 'local-transport-receipt', payloadEncrypted: null });
+
+  const second = await payment(first.subscriptionId!);
+  await event(second, 'APPROVED');
+  await notifications.ingest(scope);
+  await engine.expand(scope);
+  await db.companyCommunicationTemplate.create({ data: {
+    companyId, channel: 'EMAIL', event: 'PAYMENT_APPROVED', enabled: false, content: {},
+  } });
+  await expect(engine.processOne(scope)).resolves.toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await db.globalCommunicationDelivery.findFirstOrThrow({ where: {
+    outbox: { companyId, businessKey: `PAYMENT_APPROVED:${second.id}` },
+  } })).toMatchObject({ status: 'SKIPPED', lastError: 'AUTHORIZATION_OR_CONFIGURATION_CHANGED', payloadEncrypted: null });
 });
 
 

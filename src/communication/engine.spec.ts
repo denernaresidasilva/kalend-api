@@ -14,6 +14,7 @@ function fixture() {
     environment: string;
     configurationRevision: number;
     templateId: string;
+    templateScope: string;
     templateRevision: number;
     status: string;
     attempts: number;
@@ -30,6 +31,7 @@ function fixture() {
     environment: 'SANDBOX',
     configurationRevision: 1,
     templateId: 'template',
+    templateScope: 'GLOBAL',
     templateRevision: 1,
     status: 'PENDING',
     attempts: 0,
@@ -72,7 +74,7 @@ function fixture() {
         .mockResolvedValue({ user: { email: 'owner@example.test' } }),
     },
     globalCommunicationTemplate: {
-      findUnique: vi.fn().mockResolvedValue({ enabled: true, revision: 1 }),
+      findUnique: vi.fn().mockResolvedValue({ id: 'template', enabled: true, revision: 1 }),
     },
     companyCommunicationTemplate: {
       findUnique: vi.fn(),
@@ -114,6 +116,29 @@ beforeEach(() =>
 );
 afterEach(() => vi.unstubAllEnvs());
 describe('outbox delivery and retries', () => {
+  it.each([true, false])('stops a queued global delivery when a company override is created (enabled=%s)', async (enabled) => {
+    const f = fixture();
+    f.db.companyCommunicationTemplate.findUnique.mockResolvedValue({
+      id: 'company-template', enabled, revision: 1,
+    });
+
+    await expect(f.engine.processOne()).resolves.toBe(true);
+
+    expect(f.db.companyCommunicationTemplate.findUnique).toHaveBeenCalledWith({
+      where: { companyId_event_channel: {
+        companyId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        event: 'PAYMENT_APPROVED', channel: 'EMAIL',
+      } },
+    });
+    expect(f.config.context).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.delivery).toMatchObject({
+      status: 'SKIPPED', lastError: 'AUTHORIZATION_OR_CONFIGURATION_CHANGED', payloadEncrypted: null,
+    });
+    expect(f.db.globalCommunicationLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'SKIPPED', code: 'AUTHORIZATION_OR_CONFIGURATION_CHANGED' }),
+    });
+  });
   it('returns bounded worker outcomes for safe journal reporting', async () => {
     const { engine, db } = fixture();
     vi.spyOn(engine, 'expand').mockResolvedValue(3);

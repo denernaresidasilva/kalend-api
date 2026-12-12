@@ -822,14 +822,22 @@ export class CommunicationEngine {
           company: { select: { isActive: true, status: true, administrativeStatus: true } },
           },
         });
-        const t =
-          row.templateScope === 'COMPANY' && event.companyId
-            ? await this.db.companyCommunicationTemplate.findUnique({
-                where: { id: row.templateId },
-              })
-            : await this.db.globalCommunicationTemplate.findUnique({
-                where: { id: row.templateId },
-              });
+        const companyTemplate = event.companyId
+          ? await this.db.companyCommunicationTemplate.findUnique({
+              where: { companyId_event_channel: {
+                companyId: event.companyId, event: event.event, channel: row.channel,
+              } },
+            })
+          : null;
+        const globalTemplate = companyTemplate || row.templateScope === 'COMPANY'
+          ? null
+          : await this.db.globalCommunicationTemplate.findUnique({ where: { id: row.templateId } });
+        const t = resolveEffectiveTemplate(globalTemplate, companyTemplate);
+        if (!t?.enabled || t.source !== row.templateScope ||
+            t.id !== row.templateId || t.revision !== row.templateRevision) {
+          status = 'SKIPPED';
+          code = 'AUTHORIZATION_OR_CONFIGURATION_CHANGED';
+        }
         if (operationalEvent(event.event)) {
           const target = await operationalRecipient(this.db, event, row.channel);
           if (!target || !member || event.userId !== row.userId) { status = 'SKIPPED'; code = 'OPERATIONAL_CONSENT_OR_FACT_CHANGED'; }
@@ -875,8 +883,6 @@ export class CommunicationEngine {
           }
           if (
             !member ||
-            !t?.enabled ||
-            t.revision !== row.templateRevision ||
             (qaMode && c.row.environment !== 'SANDBOX') ||
             (c.deliveryEnvironment !== row.environment &&
               !isLegacyDevDeliveryEnvironment(row.provider, row.environment)) ||

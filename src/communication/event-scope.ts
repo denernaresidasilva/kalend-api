@@ -25,7 +25,7 @@ export function communicationEventScope(qaMode = false, requested?: string[]) {
     ];
     return {
       where: { companyId: { in: companyIds }, OR: origins } satisfies Prisma.GlobalCommunicationOutboxWhereInput,
-      sql: Prisma.sql`AND "companyId" IN (${companyIds.length ? Prisma.join(companyIds) : Prisma.sql`NULL`})
+      sql: Prisma.sql`AND "companyId" IN (${companyIds.length ? Prisma.join(companyIds.map(id => Prisma.sql`${id}::uuid`)) : Prisma.sql`NULL`})
         AND (event = ${test} OR "businessKey" LIKE ${`${test}:%`}
           OR (${simulationEnabled} AND ("businessKey" LIKE ${`${simulation}:%`} OR variables->>'source' = ${simulation})))`,
     };
@@ -55,6 +55,6 @@ export function communicationEventScope(qaMode = false, requested?: string[]) {
     sql: Prisma.sql`AND event <> ${test} AND "businessKey" NOT LIKE ${`${simulation}%`}
       AND "businessKey" NOT LIKE ${`${test}%`} AND COALESCE(variables->>'source', '') <> ${simulation}
       ${qaCompanies.length ? Prisma.sql`AND ("companyId" IS NULL OR "companyId" NOT IN (${Prisma.join(qaCompanies.map(id => Prisma.sql`${id}::uuid`))}))` : Prisma.empty}
-      ${requested ? Prisma.sql`AND "companyId" IN (${requested.length ? Prisma.join(requested) : Prisma.sql`NULL`})` : Prisma.empty}`,
+      ${requested ? Prisma.sql`AND "companyId" IN (${requested.length ? Prisma.join(requested.map(id => Prisma.sql`${id}::uuid`)) : Prisma.sql`NULL`})` : Prisma.empty}`,
   };
 }
