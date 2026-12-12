@@ -36,7 +36,7 @@ jobs:
       - name: PostgreSQL 16 exclusivamente no runner efêmero de CI
         run: sudo apt-get update && sudo apt-get install -y postgresql-16
       - name: Conferir migrations e schema Prisma antes da publicação
-        run: env -u DATABASE_URL KALEND_PG_BIN=/usr/lib/postgresql/16/bin node scripts/test-native-postgres.mjs --release-schema
+        run: env -u DATABASE_URL KALEND_PG_BIN=/usr/lib/postgresql/16/bin node scripts/test-native-postgres.mjs --release-schema --backup-roundtrip
       - run: env -u DATABASE_URL KALEND_PG_BIN=/usr/lib/postgresql/16/bin npm run test:native
       - run: npm run build
   deploy:

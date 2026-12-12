@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Client } from 'pg';
 import { nativeTarget } from '../../test/support/native-postgres.ts';
 import { migrationFiles } from './dev-backup-policy.mjs';
 import { verifyComplete } from './dev-ledger.mjs';
+import { createVerifiedBackup } from './dev-backup-roundtrip.mjs';
 import {
   checkStructure,
   readCatalog,
@@ -52,6 +60,57 @@ async function snapshot(expected) {
   }
 }
 
+async function verifyBackupRoundtrip(ledgerDigest) {
+  await client.query(`CREATE ROLE kalend_backup_fixture LOGIN NOSUPERUSER NOCREATEDB
+    NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    GRANT USAGE ON SCHEMA public TO kalend_backup_fixture;
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO kalend_backup_fixture;
+    INSERT INTO public."Plan" (id, name, code, "monthlyPriceCents", "updatedAt")
+    VALUES (gen_random_uuid(), 'Backup fixture', 'backup_roundtrip', 1000, now());
+    REVOKE SELECT ON public."PaymentEvidence" FROM kalend_backup_fixture`);
+  const url = new URL(target.connectionString);
+  const sourceConnection = {
+    host: url.hostname,
+    port: Number(url.port),
+    database: url.pathname.slice(1),
+    user: 'kalend_backup_fixture',
+  };
+  const source = new Client(sourceConnection);
+  await source.connect();
+  try {
+    const run = async (name) => {
+      const artifact = join(scratch, name);
+      mkdirSync(artifact, { mode: 0o700 });
+      await source.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      try {
+        return await createVerifiedBackup({
+          source,
+          sourceConnection,
+          artifact,
+          ledgerDigest,
+          bin: process.env.KALEND_PG_BIN,
+        });
+      } finally {
+        await source.query('ROLLBACK');
+      }
+    };
+    await assert.rejects(run('denied'), /permission denied/);
+    assert.equal(existsSync(join(scratch, 'denied', 'verified.json')), false);
+    await client.query(
+      'GRANT SELECT ON public."PaymentEvidence" TO kalend_backup_fixture',
+    );
+    const { e, dumpDigest } = await run('verified');
+    assert.equal(e.dumpSha256, dumpDigest);
+    assert.equal(e.ledgerSha256, ledgerDigest);
+    assert.ok(e.tables > 100);
+    assert.equal(statSync(e.dumpPath).mode & 0o777, 0o600);
+    assert.equal(existsSync(e.restoreDirectory), false);
+    console.log('DEV_BACKUP_EPHEMERAL_ROUNDTRIP_VERIFIED', e.tables);
+  } finally {
+    await source.end();
+  }
+}
+
 await client.connect();
 try {
   assert.equal(
@@ -90,6 +149,8 @@ export default { ...base, schema: ${JSON.stringify(resolve('prisma/schema.prisma
   );
   prisma('deploy', '--config', config);
   const baseline = await snapshot(files.slice(0, baselineCount));
+  if (process.argv.includes('--backup-roundtrip'))
+    await verifyBackupRoundtrip(baseline[0]);
   prisma('deploy', '--config', 'prisma.config.ts');
   const candidate = await snapshot(files);
   const modelDiff = prisma(

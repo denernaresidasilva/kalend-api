@@ -43,6 +43,17 @@ export function validateLedger(rows, files, unfinished) {
     throw Error('DEV_MIGRATION_LEDGER_INCOMPATIBLE');
 }
 
+export function automaticBackupAuthorized(rows, files) {
+  return (
+    rows.length === 63 &&
+    files.length === 64 &&
+    digest(rows) ===
+      '6b2672b955d676a9f2bb161a88730937edd3346a7202852bbeee5e52b7d2f55c' &&
+    digest(files) ===
+      '3247e4f64d86938426e4f3f634881550be23329bafabae729f00c38557c03404'
+  );
+}
+
 export function verifyIntegrity(e, dumpDigest, ledgerDigest) {
   if (dumpDigest !== e.dumpSha256) throw Error('BACKUP_CONTENT_CHANGED');
   if (ledgerDigest !== e.ledgerSha256)
@@ -68,7 +79,12 @@ export function validateEvidence(e, now) {
   return age;
 }
 
-export async function enforceBackup(policy, ctx, readEvidence) {
+export async function enforceBackup(
+  policy,
+  ctx,
+  readEvidence,
+  clock = () => ctx.now,
+) {
   if (
     ctx.host !== 'srv1119527' ||
     ctx.account !== 'kalend-api-dev' ||
@@ -102,7 +118,7 @@ export async function enforceBackup(policy, ctx, readEvidence) {
       ' NO_RECENT_BACKUP_VERIFIED TEST_DATA_RECOVERY_NOT_GUARANTEED'
     );
   const { e, dumpDigest } = await readEvidence();
-  if (validateEvidence(e, ctx.now) > 21600000)
+  if (validateEvidence(e, clock()) > 21600000)
     throw Error('FRESH_RESTORED_DEV_BACKUP_REQUIRED');
   verifyIntegrity(e, dumpDigest, ctx.ledgerDigest);
   return 'DEV_BACKUP_RESTORE_EVIDENCE_VERIFIED';

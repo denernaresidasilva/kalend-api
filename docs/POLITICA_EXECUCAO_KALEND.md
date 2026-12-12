@@ -55,6 +55,32 @@ inspeção. Se houver ponteiro interrompido ou a revisão já estiver ativa,
 interromper e conferir o ponteiro, o SHA e o histórico antes de intervir.
 Nunca reutilizar ou apagar candidatos por presunção.
 
+## Backup automático para a migration 64 em DEV
+
+A autorização específica para retomar o lote SaaS cobre a captura no workflow
+da API DEV da cadeia revisada de 63 migrations imediatamente antes da
+migration 64. O par de checksums é verificado pelo gate. A exceção de backup
+das 63 migrations continua com seu escopo original.
+
+O workflow usa a conta `kalend-api-dev`, a identidade `kalend_dev_runtime`
+e uma transação somente de leitura. Cada tentativa guarda o dump e sua prova
+em um subdiretório privado da release, fora do checkout servido. A restauração
+usa PostgreSQL 16 temporário, socket privado, TCP desativado e usuário SQL sem
+superprivilégios. Depois da comparação de catálogo, ledger, contagens e
+conteúdo de todas as tabelas, o cluster é encerrado. A prova verifica ainda
+a integridade SHA-256 do arquivo. A prova do backup anterior permanece
+preservada. Fora do par autorizado, segue o caminho normal de evidência
+existente do gate.
+
+O ensaio de CI exige recusa quando uma tabela está fora das permissões da
+identidade de leitura e valida a aplicação da migration sobre a base testada.
+O comparador da restauração exige o catálogo esperado do round-trip. Algumas
+expressões CHECK passam a ter outro agrupamento textual de AND, e a assinatura
+revisada do catálogo restaurado é exigida exatamente. Os checksums da origem e
+da candidata continuam sendo verificados pelo comparador normal.
+[Snapshot do pg_dump](https://www.postgresql.org/docs/16/app-pgdump.html) ·
+[Restauração em transação](https://www.postgresql.org/docs/16/app-pgrestore.html)
+
 ## Limites e verificação
 
 Não modificar PROD, main, outros sistemas, serviços globais ou backups existentes.

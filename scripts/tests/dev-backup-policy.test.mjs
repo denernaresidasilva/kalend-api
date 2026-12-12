@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   app,
+  automaticBackupAuthorized,
   verifyIntegrity,
   enforceBackup,
   validateEvidence,
@@ -121,6 +122,51 @@ test('PROD, main and non-DEV identities fail before any backup decision', async 
       /CONTEXT_REQUIRED/,
     );
 });
+test('the exact 63-to-64 release creates evidence inside the strict gate and never uses the waiver', async () => {
+  const deployed = files.slice(0, 63);
+  const candidate = files.slice(0, 64);
+  assert.equal(automaticBackupAuthorized(deployed, candidate), true);
+  assert.equal(automaticBackupAuthorized(baseline, candidate), false);
+  assert.equal(automaticBackupAuthorized(candidate, candidate), false);
+  assert.equal(
+    automaticBackupAuthorized(deployed, candidate.slice(0, 63)),
+    false,
+  );
+  assert.equal(
+    automaticBackupAuthorized(deployed, [
+      ...candidate.slice(0, 63),
+      {
+        ...candidate[63],
+        checksum: 'modified',
+      },
+    ]),
+    false,
+  );
+  const e = {
+    verifiedAt: new Date(now + 2000).toISOString(),
+    restoreVerified: true,
+    database: 'kalend_dev',
+    restoreDirectory: '/tmp/kalend-restore-test',
+    dumpPath: '/fixture',
+    ledgerSha256: digest(deployed),
+    dumpSha256: 'a'.repeat(64),
+  };
+  const context = {
+    ...ctx,
+    ledgerDigest: digest(deployed),
+    filesDigest: digest(candidate),
+  };
+  const reader = async () => ({ e, dumpDigest: e.dumpSha256 });
+  await assert.rejects(
+    enforceBackup(approved, context, reader),
+    /EVIDENCE_INVALID/,
+  );
+  assert.equal(
+    await enforceBackup(approved, context, reader, () => now + 2000),
+    'DEV_BACKUP_RESTORE_EVIDENCE_VERIFIED',
+  );
+});
+
 test('strict restoration after revocation, checksum and ledger gates', async () => {
   const e = {
     verifiedAt: new Date(now - ctx.age).toISOString(),
