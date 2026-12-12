@@ -93,3 +93,9 @@ O recorte team-invitations inclui desativação/reativação: proprietário revo
 ### Contrato local de IA por unidade
 
 `KALEND_QA_SCENARIO=assistant` mantém banco efêmero, builds, TLS e base7; executa o formulário real da configuração de IA, a verificação do catálogo canônico, as negações de ativação sem provedor/perfil/empresa e oito larguras. `full` também inclui o helper. O artefato `assistant-smoke.json` declara `externalAiHomologated:false`: nenhuma conversa remota/WhatsApp, custo externo ou entrega real é homologada por esse recorte. Limites de mensagens/custo permanecem por empresa, apesar da separação dos indicadores por unidade.
+
+## Preflight oficial de DEV sem transações
+
+Execute `node scripts/qa/official-readiness.mjs` para consultar os health checks e a proteção das rotas de status. A sonda usa apenas requisições GET aos domínios fixos de DEV e recusa redirecionamentos. Com acesso autorizado, a sessão de Super Admin pode ser fornecida ao processo em `KALEND_QA_ADMIN_ACCESS`; a sessão de proprietário QA em `KALEND_QA_OWNER_ACCESS` junto de `KALEND_QA_COMPANY_ID`. Use apenas o valor do cookie de acesso, por meio seguro fora do repositório. O proprietário precisa estar selecionado na empresa indicada e usar a identidade de QA provisionada. Evite colar os valores em logs, histórico ou relatórios.
+
+A saída mostra somente booleanos e status para os provedores. A presença de variáveis se refere ao processo que roda a sonda. Ela não lê variáveis da instância remota, não valida credenciais no provedor e não confirma entrega de webhook. Os ensaios de regressão da própria sonda rodam com `node --test scripts/tests/official-qa-readiness.test.mjs`.

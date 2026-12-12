@@ -4,13 +4,13 @@ Início: 06/11/2026. Base API e261ebd / Web 18634eb, develop.
 Entrega integrada: sem push intermediário; QA oficial será independente após publicação.
 PROD/main preservados. Sem cobranças reais ou mensagens a clientes reais.
 
-A etapa mais recente está no [relatório de pagamentos e notificações](HOMOLOGACAO_PAGAMENTOS_NOTIFICACOES_2026.md).
+A etapa mais recente está na [matriz de prontidão da homologação oficial](HOMOLOGACAO_OFICIAL_ETAPA_1.md).
 
 ## 12/12/2026 — homologação técnica de pagamentos e notificações
 
 - **Implementado.** A API valida a paginação e o vínculo das faturas Mercado Pago nos dois sistemas de cobrança, preserva o estado atual do Asaas diante de webhooks fora de ordem e protege o crédito de clube contra aprovações atrasadas após estorno. A migration 65 permite o registro do estorno sem liquidação local. O worker revalida a preferência de comunicação antes do transporte. Commits `141bfbc` e `f991eca`.
 - **Validado localmente.** Unitários, HTTP E2E, PostgreSQL 16, lint, builds e testes de release. O ensaio de publicação restaurou a base efêmera com 64 migrations e comparou o catálogo após a aplicação da 65. No teste com transporte controlado, uma aprovação concorrente produziu uma entrega aceita e a desativação posterior do canal impediu uma segunda entrega já na fila.
-- **Publicado anteriormente em DEV.** Health confirma API `0c0db5b` e Web `d069c3b`; o Actions da API confirmou 64 migrations. O novo lote requer evidência restaurada atual do ledger 64 para publicação. A captura anterior ocorreu antes da migration 64.
+- **Publicado em DEV.** O [Actions API 49035375094](https://github.com/denernaresidasilva/kalend-api/actions/runs/49035375094) aprovou qualidade e deploy. Restaurou e verificou um novo backup de 125 tabelas do ledger 64 antes de aplicar a migration 65. Validou o ledger completo e o catálogo após a aplicação, com checksums agregados no digest `e5030c0c9163408b1bdb891d56fe7fee00926c91336c685461d34b6fb923921e`. Os health checks confirmaram API `ff4bf1e9544e41b227decdcfd75ba45466d90002` com banco conectado e Web `d069c3b91193816087e700b8f3e59f904efd0955`.
 - **Homologação externa pendente.** Faltam contas oficiais de teste e destinos controlados autorizados para os ensaios neste lote. A classificação por integração e as jornadas ainda abertas estão no [relatório técnico](HOMOLOGACAO_PAGAMENTOS_NOTIFICACOES_2026.md).
 
 ## Estado em 09/12/2026
