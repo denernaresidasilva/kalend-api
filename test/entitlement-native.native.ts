@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { LifecycleService } from '../src/billing/lifecycle.service.js';
 import { WebhookProcessor } from '../src/billing/webhook-processor.service.js';
 import { createAdminGrant } from '../src/billing/admin-grant.js';
 import { entitledWhere } from '../src/billing/commercial-policy.js';
@@ -364,4 +365,64 @@ it('chargeback racing an alternative refund revokes every affected paid proof', 
   expect(await access()).toBe(0);
   expect(await db.paymentEvidence.count({ where: { status: 'REVOKED' } })).toBe(2);
   expect(await db.payment.count()).toBe(2);
+});
+
+
+it('reconciles a recurring SaaS contract once and recovers the independent one-off payment', async () => {
+  const checkout = await payment();
+  const contract = await db.subscription.update({
+    where: { id: checkout.subscriptionId! },
+    data: { externalSubscriptionId: 'sub_native', expectedAmountCents: 199 },
+  });
+  await db.payment.update({
+    where: { id: checkout.id },
+    data: { recurring: true, createdAt: new Date(0), externalCheckoutId: 'checkout_native' },
+  });
+  const invoice = await payment(contract.id, end);
+  await db.payment.update({ where: { id: invoice.id }, data: { recurring: true } });
+  const oneOff = await payment(contract.id);
+  const wrongEnvironment = await payment(contract.id);
+  await db.payment.update({
+    where: { id: wrongEnvironment.id },
+    data: { environment: 'PRODUCTION' },
+  });
+
+  const recovered = {
+    eventId: 'recovered',
+    status: 'APPROVED' as const,
+    type: 'payment',
+    externalPaymentId: oneOff.externalPaymentId!,
+    externalReference: oneOff.id,
+    environment: 'SANDBOX' as const,
+    amountCents: 199,
+    currency: 'BRL',
+  };
+  const reconcile = vi.fn().mockImplementation(({ paymentId }) =>
+    paymentId === checkout.id
+      ? [{ ...recovered, eventId: 'foreign-reference', externalPaymentId: 'unbound',
+          externalReference: undefined }, { ...recovered, eventId: 'sandbox-mismatch',
+          environment: 'PRODUCTION' }, recovered]
+      : [recovered],
+  );
+  const lifecycle = new LifecycleService(
+    db as never,
+    { get: () => ({ reconcile }) } as never,
+    { context: async () => ({ environment: 'SANDBOX' }) } as never,
+    processor,
+  );
+
+  expect(await lifecycle.reconcile()).toMatchObject({
+    paymentsChecked: 1, paymentsFailed: 2, eventsFailed: 2,
+  });
+  expect(reconcile).toHaveBeenCalledTimes(2);
+  expect(reconcile.mock.calls.map(([input]) => input)).toEqual(expect.arrayContaining([
+    { paymentId: checkout.id, externalPaymentId: null,
+      externalCheckoutId: 'checkout_native', externalSubscriptionId: 'sub_native' },
+    { paymentId: oneOff.id, externalPaymentId: oneOff.externalPaymentId,
+      externalCheckoutId: null, externalSubscriptionId: null },
+  ]));
+  expect(await access()).toBe(1);
+  expect(await db.webhookEvent.count({ where: { externalEventId: 'recovered' } })).toBe(1);
+  expect(await db.webhookEvent.count({ where: { externalEventId: 'sandbox-mismatch' } })).toBe(0);
+  expect(await db.paymentEvidence.count({ where: { paymentId: oneOff.id } })).toBe(1);
 });
