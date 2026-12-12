@@ -23,6 +23,11 @@ import { FinanceService } from '../src/finance/finance.service.js';
 import { nextPeriod } from '../src/common/period.js';
 import { CompaniesService } from '../src/companies/companies.service.js';
 import { NotificationsService } from '../src/notifications/notifications.service.js';
+import { AuthRateLimit } from '../src/auth/auth-rate-limit.service.js';
+import { GatewayRegistry } from '../src/billing/gateway.provider.js';
+import { WebhookReceiverController } from '../src/billing/billing.module.js';
+import { WebhookProcessor } from '../src/billing/webhook-processor.service.js';
+import { AdminGuard } from '../src/common/admin.guard.js';
 
 describe('commercial entitlement evidence (real Prisma and embedded PGlite PostgreSQL)', () => {
   let pg: PGlite, socket: PGLiteSocketServer, db: PrismaClient;
@@ -104,7 +109,7 @@ describe('commercial entitlement evidence (real Prisma and embedded PGlite Postg
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
-  async function pending(gateway: 'STRIPE' | 'QA_SIMULATION' = 'STRIPE') {
+  async function pending(gateway: 'STRIPE' | 'ASAAS' | 'QA_SIMULATION' = 'STRIPE') {
     const periodStart = new Date(Date.now() - 1000);
     const s = await db.subscription.create({
       data: {
@@ -590,6 +595,56 @@ describe('commercial entitlement evidence (real Prisma and embedded PGlite Postg
       status: 'APPLIED', revokedAt: null,
     });
     expect((await current()).id).toBe(p.subscriptionId);
+  });
+  it('authenticates Asaas and follows the current charge under reordered notifications and replay', async () => {
+    const { p } = await pending('ASAAS');
+    const secret = 'fixture-only-asaas-webhook';
+    const processor = new WebhookProcessor(db as never, new GatewayRegistry(), {
+      context: async () => ({ environment: 'SANDBOX', webhookSecret: secret, credentials: 'fixture-only-asaas-key' }),
+    } as never);
+    const module = await Test.createTestingModule({
+      controllers: [WebhookReceiverController],
+      providers: [
+        { provide: WebhookProcessor, useValue: processor },
+        { provide: AuthRateLimit, useValue: {} },
+      ],
+    }).overrideGuard(AdminGuard).useValue({ canActivate: () => false }).compile();
+    const app = module.createNestApplication({ rawBody: true });
+    const blockedFetch = fetch;
+    let status = 'CONFIRMED';
+    const transport = vi.fn(async (url: URL) => {
+      expect(url.href).toBe(`https://api-sandbox.asaas.com/v3/payments/${p.externalPaymentId}`);
+      return Response.json({ id: p.externalPaymentId, status, value: 1.99, externalReference: p.id });
+    });
+    vi.stubGlobal('fetch', transport);
+    try {
+      await app.init();
+      const send = (id: string, event: string, token = secret) => request(app.getHttpServer())
+        .post('/webhooks/asaas').set('asaas-access-token', token)
+        .send({ id, event, payment: { id: p.externalPaymentId, status: 'CONFIRMED' } });
+      await send('bad_token', 'PAYMENT_CONFIRMED', 'bad').expect(401);
+      expect(transport).not.toHaveBeenCalled();
+      await send('initial_approval', 'PAYMENT_CONFIRMED').expect(200);
+      await expect(current()).resolves.toBeDefined();
+
+      status = 'CHARGEBACK_DISPUTE';
+      await send('delayed_approval', 'PAYMENT_CONFIRMED').expect(200);
+      await expect(current()).rejects.toThrow();
+      expect(await db.paymentEvidence.findUniqueOrThrow({ where: { paymentId: p.id } }))
+        .toMatchObject({ status: 'REVOKED', reviewReason: 'PAYMENT_CHARGEBACK' });
+
+      status = 'RECEIVED';
+      await send('settled_again', 'PAYMENT_RECEIVED').expect(200);
+      await send('delayed_dispute', 'PAYMENT_CHARGEBACK_DISPUTE').expect(200);
+      const replay = await send('delayed_dispute', 'PAYMENT_CHARGEBACK_DISPUTE').expect(200);
+      expect(replay.body.results).toMatchObject([{ duplicate: true }]);
+      await expect(current()).resolves.toBeDefined();
+      expect(await db.paymentEvidence.count({ where: { paymentId: p.id } })).toBe(1);
+      expect(await events('PAYMENT_APPROVED')).toBe(1);
+    } finally {
+      vi.stubGlobal('fetch', blockedFetch);
+      await app.close();
+    }
   });
   it('approval is idempotent, cancellation denies access, same-subscription payment recovers suspension', async () => {
     const { s, p } = await pending();
