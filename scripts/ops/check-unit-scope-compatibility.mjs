@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import pg from 'pg';
 import { assertUnitArtifactCompatibility, devRuntimeUrl, readUnitScopeRequirement } from './unit-scope-compatibility.mjs';
 const [target,kind]=process.argv.slice(2);
@@ -13,6 +15,17 @@ if(kind==='api'){
   const actual=(await client.query('SELECT current_database() AS name,current_user AS role')).rows[0];
   if(actual?.name!=='kalend_dev'||actual.role!=='kalend_dev_runtime')throw Error('DEV_DATABASE_REQUIRED');
   required=await readUnitScopeRequirement(client);
+  if (process.argv[4] === 'rollback') {
+    // Pre-club clients require non-null sale IDs and do not enforce conditional bookings.
+    const [{needsClub}]=(await client.query(`SELECT
+      EXISTS(SELECT 1 FROM public."PosPackageWallet" WHERE "sourceSaleId" IS NULL) OR
+      EXISTS(SELECT 1 FROM public."PosClientSubscription" WHERE "renewalMode"='CARD') OR
+      EXISTS(SELECT 1 FROM public."BookingRequest" b WHERE (to_jsonb(b)->>'renewalRequired')::boolean) AS "needsClub"`)).rows;
+    if (needsClub !== false) {
+      const proof=JSON.parse(readFileSync(join(target,'dist/release.json'),'utf8'));
+      if (needsClub !== true || proof.clubFundingVersion !== 1) throw Error('CLUB_COMPATIBLE_ROLLBACK_REQUIRED');
+    }
+  }
   await client.query('ROLLBACK');
  }finally{await client.end();}
 }else if(kind==='web'){

@@ -859,3 +859,22 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - Web 31fa40e aprovada no Actions 48958252160, inclusive deploy automático DEV. A operação do módulo segue dependente da API e das migrations, sem homologação externa.
 - API 63d3816 incluiu teste de dois ciclos mensais contíguos e reentrega do primeiro pagamento. A revisão seguinte diferencia pending de in_process/authorized, sem autorizar acesso antecipado. Uma recusa repetida enfileirou um único Push com consentimento, sem WhatsApp e com descarte da notificação obsoleta após aprovação. O aviso abre /painel/cliente.
 - Suite da API com 1.049 unitários aprovados. Os dois casos de migration de templates que excederam 5 s sob carga paralela passaram em execução isolada sem alterar o timeout. A verificação HTTP assinada e os testes de release passaram.
+
+## 12/12/2026 — API DEV bloqueada no preflight local
+
+Implementada localmente a exceção KALEND-API-DEV-20261212 para dispensar
+evidência de restauração até antes de 12/01/2027 às 03h UTC. Sem backup
+recente verificado, os dados de teste não têm garantia de recuperação.
+O workflow registra essa condição por SHA se usar a dispensa. Actions
+atualizadas para Node 24 e tentativas com diretórios exclusivos.
+
+Lint, tsc, build, Actionlint, ShellCheck, sintaxe Bash e testes locais
+passaram (1.049 unitários, 259 HTTP E2E, 13 de release e 12 Python).
+O PostgreSQL 16 isolado validou os checksums, mas bloqueou por divergência
+de schema em 37 tabelas, duas novas. A compatibilidade de rollback após
+novas escritas do clube não foi comprovada. Ver [preflight e revisão das
+cinco migrations](PREFLIGHT_API_DEV_20261212.md).
+
+Sem push ou publicação. Permanecem pendentes a execução oficial do Actions,
+o SHA em /health, o ledger remoto, a compatibilidade API/Web e os smoke
+tests DEV. Sem acesso à VPS, backup, alteração de DEV, PROD ou filiais.

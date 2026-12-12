@@ -20,8 +20,8 @@ jobs:
       DOTENV_CONFIG_PATH: /dev/null
       DATABASE_URL: postgresql://unused:unused@127.0.0.1:1/kalend_tooling
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
           cache: npm
@@ -29,21 +29,25 @@ jobs:
       - run: npx prisma generate
       - run: npm audit --audit-level=moderate
       - run: npm run lint
+      - run: bash -n scripts/ops/deploy-dev.sh
       - run: npm run test:release
       - run: env -u DATABASE_URL npm test
       - run: env -u DATABASE_URL npm run test:e2e
       - name: PostgreSQL 16 exclusivamente no runner efêmero de CI
         run: sudo apt-get update && sudo apt-get install -y postgresql-16
+      - name: Conferir migrations e schema Prisma antes da publicação
+        run: env -u DATABASE_URL KALEND_PG_BIN=/usr/lib/postgresql/16/bin node scripts/test-native-postgres.mjs --release-schema
       - run: env -u DATABASE_URL KALEND_PG_BIN=/usr/lib/postgresql/16/bin npm run test:native
       - run: npm run build
   deploy:
     needs: quality
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'denernaresidasilva/kalend-api'
     name: Deploy para DEV
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.2.2
@@ -58,6 +62,8 @@ jobs:
             test "$(hostname -s)" = srv1119527
             test "$(id -un)" = kalend-api-dev
             cd /home/kalend-api-dev/htdocs/api-dev.kalend.tech/app
-            git fetch origin develop
+            test "$(git branch --show-current)" = develop
+            git fetch --no-tags origin refs/heads/develop:refs/remotes/origin/develop
+            test "$(git rev-parse refs/remotes/origin/develop)" = '${{ github.sha }}'
             git cat-file -e '${{ github.sha }}^{commit}'
-            git show '${{ github.sha }}:scripts/ops/deploy-dev.sh' | bash -s -- '${{ github.sha }}' api
+            git show '${{ github.sha }}:scripts/ops/deploy-dev.sh' | bash -s -- '${{ github.sha }}' api '${{ github.ref }}'

@@ -31,7 +31,7 @@
     "test:native": "node scripts/test-native-postgres.mjs",
     "qa:smoke": "node scripts/test-native-postgres.mjs --integrated",
     "qa:serve": "node scripts/test-native-postgres.mjs --integrated --serve",
-    "test:release": "node --test scripts/tests/release-layout.test.mjs scripts/tests/unit-scope-compatibility.test.mjs scripts/tests/qa-browser-network.test.mjs",
+    "test:release": "node --test scripts/tests/dev-backup-policy.test.mjs scripts/tests/dev-migration-target.test.mjs scripts/tests/release-layout.test.mjs scripts/tests/unit-scope-compatibility.test.mjs scripts/tests/qa-browser-network.test.mjs",
     "qa:inventory": "node scripts/qa/inventory.mjs"
   },
   "dependencies": {

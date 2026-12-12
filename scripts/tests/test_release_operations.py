@@ -82,19 +82,33 @@ class ReleaseSafetyTests(unittest.TestCase):
 
     def test_workflows_preserve_existing_successful_deploy_not_manual_replacement(self):
         import yaml
-        baselines=[(ROOT,'b1cc220aafcb1f2fef97c026150795fcd5c88906'),
-                   (ROOT.parent/'kalend-web','4d86829b81737189503eb8b1859477e708dcdb12')]
-        for repo,ref in baselines:
+        for repo in [ROOT, ROOT.parent/'kalend-web']:
             paths=list((repo/'.github/workflows').glob('*'));self.assertEqual(len(paths),1)
             raw=paths[0].read_bytes()
-            original=subprocess.check_output(['git','show',ref+':.github/workflows/deploy-dev.yml'],cwd=repo)
-            normalized=raw.decode().replace('            test "$(hostname -s)" = srv1119527\n', '').replace('            test "$(id -un)" = kalend-api-dev\n', '').replace('            test "$(id -un)" = kalend-dev\n', '')
-            normalized=normalized.replace('            node scripts/ops/check-dev-migration.mjs\n', '').replace('npx prisma migrate deploy --config prisma.dev.config.mjs', 'npx prisma migrate deploy')
-            normalized=normalized.replace('            set -e\n\n\n', '            set -e\n\n')
-            self.assertEqual(normalized.encode(),original)
             workflow=yaml.load(raw,Loader=yaml.BaseLoader)
             self.assertEqual(workflow['on'],{'push':{'branches':['develop']}})
             self.assertNotIn('workflow_dispatch',workflow['on'])
+            self.assertEqual(workflow['permissions'], {'contents':'read'})
+            self.assertEqual(workflow['concurrency']['cancel-in-progress'], 'false')
+            deploy=workflow['jobs']['deploy']
+            self.assertEqual(deploy['needs'], 'quality')
+            ssh=[s for s in deploy['steps'] if s.get('uses','').startswith('appleboy/ssh-action@')]
+            self.assertEqual(len(ssh),1)
+            for key,secret in [('host','DEV_SSH_HOST'),('username','DEV_SSH_USER'),('key','DEV_SSH_KEY')]:
+                self.assertEqual(ssh[0]['with'][key], '${{ secrets.'+secret+' }}')
+            script=ssh[0]['with']['script']
+            self.assertIn('test "$(hostname -s)" = srv1119527',script)
+            self.assertIn("git show '${{ github.sha }}:scripts/ops/deploy-dev.sh'",script)
+            self.assertIn('bash -s --',script)
+            self.assertIn('npm run build',raw.decode())
+            self.assertIn('npm run test:release',raw.decode())
+            if repo == ROOT:
+                self.assertIn('refs/heads/develop',deploy['if'])
+                self.assertIn('refs/remotes/origin/develop',script)
+                self.assertIn('test "$(id -un)" = kalend-api-dev',script)
+                self.assertIn('npx prisma generate',raw.decode())
+                self.assertIn('npm run test:native',raw.decode())
+                self.assertIn('npm run test:e2e',raw.decode())
         # Static target checks do not attest the actual CI identity or SQL privileges.
 
 

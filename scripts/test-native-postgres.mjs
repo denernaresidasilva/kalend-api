@@ -17,7 +17,7 @@ function run(name, args, options = {}) {
 const version = spawnSync(join(bin, 'postgres'), ['--version'], {
   encoding: 'utf8',
 });
-if (!/^postgres \(PostgreSQL\) 16\./.test(version.stdout ?? ''))
+if (!(version.stdout ?? '').startsWith('postgres (PostgreSQL) 16.'))
   throw Error('PostgreSQL 16 required');
 const listener = createServer();
 await new Promise((resolve, reject) => {
@@ -87,7 +87,9 @@ try {
   delete env.DATABASE_URL;
   const child = spawnSync(
     process.execPath,
-    process.argv.includes('--integrated')
+    process.argv.includes('--release-schema')
+      ? ['scripts/ops/check-release-schema.mjs']
+      : process.argv.includes('--integrated')
       ? ['scripts/qa/integrated.mjs', ...process.argv.slice(2).filter(a => a !== '--integrated')]
       : ['node_modules/vitest/vitest.mjs', 'run', '--config', 'vitest.config.native.ts', ...process.argv.slice(2)],
     { stdio: 'inherit', env },

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "exception": {
+    "id": "KALEND-API-DEV-20261212",
+    "mode": "waive-restored-backup",
+    "scope": "kalend-api-dev/develop/kalend_dev",
+    "expiresAt": "2027-01-12T03:00:00Z",
+    "baseline": "2b0544f1e9df946aedc28a69f84d1434b924d479584d36366c41a0816a9127bd",
+    "target": "6b2672b955d676a9f2bb161a88730937edd3346a7202852bbeee5e52b7d2f55c"
+  }
+}

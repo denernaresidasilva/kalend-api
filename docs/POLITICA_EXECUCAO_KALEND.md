@@ -33,6 +33,28 @@ exigem escopo específico, impacto/rollback verificados e recuperação adequada
 Regras SQL limitadas exclusivamente a uma nova identidade DEV não autorizam
 alterar regras das identidades administrativas ou de outros sistemas.
 
+## Exceção temporária de backup restaurado da API DEV
+
+A autorização KALEND-API-DEV-20261212 dispensa a comprovação de backup
+restaurado, mesmo se não houver evidência válida. Vale exclusivamente no
+workflow de push em develop, conta kalend-api-dev, banco kalend_dev, desde
+12/12/2026 UTC até antes de 12/01/2027 às 03h UTC. Os dados de teste não
+têm garantia de recuperação. O log registra a dispensa antes da migration
+e novamente após confirmação do SHA. Não há autorização para criar backups.
+
+A política em scripts/ops/dev-backup-policy.json limita o ledger às 58
+migrations de 37e8753 ou às 63 de 62c3798 e a candidata às 63 verificadas.
+Para revogar, versionar exception igual a null. Fora da janela ou do conjunto
+autorizado, exige-se restauração de até seis horas, dump íntegro e ledger
+correspondente. Identidade, permissões, checksums, schema, multiunidades e
+rollback continuam obrigatórios. A exceção não se aplica à Web, main ou PROD.
+O backup obrigatório de PROD permanece inalterado.
+
+Cada tentativa usa diretório exclusivo. Preservar tentativas anteriores para
+inspeção. Se houver ponteiro interrompido ou a revisão já estiver ativa,
+interromper e conferir o ponteiro, o SHA e o histórico antes de intervir.
+Nunca reutilizar ou apagar candidatos por presunção.
+
 ## Limites e verificação
 
 Não modificar PROD, main, outros sistemas, serviços globais ou backups existentes.
