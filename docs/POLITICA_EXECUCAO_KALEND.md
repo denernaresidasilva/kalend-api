@@ -81,6 +81,15 @@ da candidata continuam sendo verificados pelo comparador normal.
 [Snapshot do pg_dump](https://www.postgresql.org/docs/16/app-pgdump.html) ·
 [Restauração em transação](https://www.postgresql.org/docs/16/app-pgrestore.html)
 
+## Backup automático para a migration 65 em DEV
+
+O proprietário autorizou a captura e restauração verificadas pelo GitHub Actions
+para o par de ledgers revisados 64 → 65 de `kalend_dev`. A captura usa o mesmo
+procedimento privado e precede qualquer migration no banco DEV. O gate exige
+uma prova correspondente ao ledger 64 e conserva as verificações de identidade,
+integridade, catálogo e compatibilidade. Os checksums do par estão fixados em
+`scripts/ops/dev-backup-policy.mjs`.
+
 ## Limites e verificação
 
 Não modificar PROD, main, outros sistemas, serviços globais ou backups existentes.

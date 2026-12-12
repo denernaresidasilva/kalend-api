@@ -41,7 +41,7 @@ const policy = JSON.parse(
 const { rows, files, identity } = await readLedger();
 const ledgerDigest = digest(rows);
 const filesDigest = digest(files);
-// Authorization covers this exact DDL release from the reviewed 63-migration DEV ledger.
+// Automatic capture is restricted to the authorized pairs of reviewed ledgers.
 const automaticBackup = automaticBackupAuthorized(rows, files);
 
 async function captureDevBackup() {

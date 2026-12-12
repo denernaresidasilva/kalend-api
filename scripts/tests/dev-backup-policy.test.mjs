@@ -122,50 +122,65 @@ test('PROD, main and non-DEV identities fail before any backup decision', async 
       /CONTEXT_REQUIRED/,
     );
 });
-test('the exact 63-to-64 release creates evidence inside the strict gate and never uses the waiver', async () => {
-  const deployed = files.slice(0, 63);
-  const candidate = files.slice(0, 64);
-  assert.equal(automaticBackupAuthorized(deployed, candidate), true);
-  assert.equal(automaticBackupAuthorized(baseline, candidate), false);
-  assert.equal(automaticBackupAuthorized(candidate, candidate), false);
-  assert.equal(
-    automaticBackupAuthorized(deployed, candidate.slice(0, 63)),
-    false,
-  );
-  assert.equal(
-    automaticBackupAuthorized(deployed, [
-      ...candidate.slice(0, 63),
-      {
-        ...candidate[63],
-        checksum: 'modified',
-      },
-    ]),
-    false,
-  );
-  const e = {
-    verifiedAt: new Date(now + 2000).toISOString(),
-    restoreVerified: true,
-    database: 'kalend_dev',
-    restoreDirectory: '/tmp/kalend-restore-test',
-    dumpPath: '/fixture',
-    ledgerSha256: digest(deployed),
-    dumpSha256: 'a'.repeat(64),
-  };
-  const context = {
-    ...ctx,
-    ledgerDigest: digest(deployed),
-    filesDigest: digest(candidate),
-  };
-  const reader = async () => ({ e, dumpDigest: e.dumpSha256 });
-  await assert.rejects(
-    enforceBackup(approved, context, reader),
-    /EVIDENCE_INVALID/,
-  );
-  assert.equal(
-    await enforceBackup(approved, context, reader, () => now + 2000),
-    'DEV_BACKUP_RESTORE_EVIDENCE_VERIFIED',
-  );
-});
+for (const count of [63, 64]) {
+  test(`the exact ${count}-to-${count + 1} release requires a freshly restored backup`, async () => {
+    const deployed = files.slice(0, count);
+    const candidate = files.slice(0, count + 1);
+    assert.equal(automaticBackupAuthorized(deployed, candidate), true);
+    assert.equal(automaticBackupAuthorized(baseline, candidate), false);
+    assert.equal(
+      automaticBackupAuthorized(files.slice(0, count - 1), candidate),
+      false,
+    );
+    assert.equal(automaticBackupAuthorized(candidate, candidate), false);
+    assert.equal(automaticBackupAuthorized(deployed, deployed), false);
+    assert.equal(
+      automaticBackupAuthorized(deployed, [
+        ...deployed,
+        {
+          ...candidate[count],
+          checksum: 'modified',
+        },
+      ]),
+      false,
+    );
+    const e = {
+      verifiedAt: new Date(now + 2000).toISOString(),
+      restoreVerified: true,
+      database: 'kalend_dev',
+      restoreDirectory: '/tmp/kalend-restore-test',
+      dumpPath: '/fixture',
+      ledgerSha256: digest(deployed),
+      dumpSha256: 'a'.repeat(64),
+    };
+    const context = {
+      ...ctx,
+      ledgerDigest: digest(deployed),
+      filesDigest: digest(candidate),
+    };
+    const reader = async () => ({ e, dumpDigest: e.dumpSha256 });
+    await assert.rejects(
+      enforceBackup(approved, context, reader),
+      /EVIDENCE_INVALID/,
+    );
+    assert.equal(
+      await enforceBackup(approved, context, reader, () => now + 2000),
+      'DEV_BACKUP_RESTORE_EVIDENCE_VERIFIED',
+    );
+    await assert.rejects(
+      enforceBackup(
+        approved,
+        context,
+        async () => ({
+          e: { ...e, ledgerSha256: digest(files.slice(0, count - 1)) },
+          dumpDigest: e.dumpSha256,
+        }),
+        () => now + 2000,
+      ),
+      /BACKUP_SCHEMA_NO_LONGER_CURRENT/,
+    );
+  });
+}
 
 test('strict restoration after revocation, checksum and ledger gates', async () => {
   const e = {

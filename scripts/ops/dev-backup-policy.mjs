@@ -44,13 +44,22 @@ export function validateLedger(rows, files, unfinished) {
 }
 
 export function automaticBackupAuthorized(rows, files) {
+  if (files.length !== rows.length + 1) return false;
+  const transitions = {
+    63: [
+      '6b2672b955d676a9f2bb161a88730937edd3346a7202852bbeee5e52b7d2f55c',
+      '3247e4f64d86938426e4f3f634881550be23329bafabae729f00c38557c03404',
+    ],
+    64: [
+      '3247e4f64d86938426e4f3f634881550be23329bafabae729f00c38557c03404',
+      'e5030c0c9163408b1bdb891d56fe7fee00926c91336c685461d34b6fb923921e',
+    ],
+  };
+  const authorized = transitions[rows.length];
   return (
-    rows.length === 63 &&
-    files.length === 64 &&
-    digest(rows) ===
-      '6b2672b955d676a9f2bb161a88730937edd3346a7202852bbeee5e52b7d2f55c' &&
-    digest(files) ===
-      '3247e4f64d86938426e4f3f634881550be23329bafabae729f00c38557c03404'
+    !!authorized &&
+    digest(rows) === authorized[0] &&
+    digest(files) === authorized[1]
   );
 }
 
