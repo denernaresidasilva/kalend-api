@@ -468,6 +468,8 @@ model Plan {
   features      PlanFeature[]
   subscriptions Subscription[]
   payments      Payment[]
+  addonOffers   SaasAddonOffer[]
+  changeTargets SaasAmendment[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -526,6 +528,8 @@ model Subscription {
   entitlements SubscriptionEntitlement[]
   paymentEvidence PaymentEvidence[]
   payments Payment[]
+  amendments SaasAmendment[]
+  @@unique([id, companyId])
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -561,6 +565,7 @@ model Payment {
   periodStart       DateTime?
   periodEnd         DateTime?
   paymentEvidence   PaymentEvidence?
+  amendment SaasAmendment?
   webhookEvents     WebhookEvent[]
   externalPaymentId String?
   description       String?
@@ -575,6 +580,7 @@ model Payment {
   updatedAt DateTime @updatedAt
 
   @@unique([gateway, environment, externalPaymentId])
+  @@unique([id, companyId])
   @@index([companyId])
   @@index([subscriptionId])
   @@index([status])
@@ -2491,4 +2497,64 @@ model UnitScopeRelease {
  protocol Int
  manifestSha256 String @db.Char(64)
  verifiedAt DateTime @default(now())
+}
+
+
+enum SaasAmendmentKind {
+  ADDON
+  UPGRADE
+  NEXT_PLAN
+}
+
+enum SaasAddonResource {
+  PROFESSIONALS
+  UNITS
+  CLIENTS
+  FEATURE
+}
+
+model SaasAddonOffer {
+  id String @id @default(uuid()) @db.Uuid
+  planId String @db.Uuid
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  code String
+  name String
+  resource SaasAddonResource
+  featureCode String?
+  billingInterval BillingInterval
+  unitPriceCents Int
+  maxQuantity Int
+  enabled Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([planId, code, billingInterval])
+}
+
+model SaasAmendment {
+  id String @id @default(uuid()) @db.Uuid
+  companyId String @db.Uuid
+  subscriptionId String @db.Uuid
+  subscription Subscription @relation(fields: [subscriptionId, companyId], references: [id, companyId], onDelete: Restrict)
+  paymentId String @unique @db.Uuid
+  payment Payment @relation(fields: [paymentId, companyId], references: [id, companyId], onDelete: Restrict)
+  offerId String? @db.Uuid
+  targetPlanId String? @db.Uuid
+  targetPlan Plan? @relation(fields: [targetPlanId], references: [id], onDelete: Restrict)
+  kind SaasAmendmentKind
+  code String
+  name String
+  resource SaasAddonResource?
+  featureCode String?
+  quantity Int
+  creditCents Int
+  debitCents Int
+  startsAt DateTime
+  endsAt DateTime
+  activatedAt DateTime?
+  cancellationRequestedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@unique([paymentId, companyId])
+  @@index([subscriptionId, endsAt])
+  @@index([companyId, createdAt])
 }
