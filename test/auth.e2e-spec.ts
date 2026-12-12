@@ -187,28 +187,34 @@ describe('authentication HTTP with real bcrypt/JWT and mock persistence', () => 
     },
   );
   it('lets a branch administrator see access status without managing company billing', async () => {
-    fixture.memberships[0].role = 'ADMIN';
-    fixture.memberships[0].unitAccessMode = 'RESTRICTED';
-    const session = await login('member@example.test').expect(200);
-    const access = cookie(session, ACCESS_COOKIE);
-    await request(app.getHttpServer()).post('/auth/tenant')
-      .set('Origin', origin).set('Cookie', access).send({ companyId: COMPANY_ID }).expect(200);
-    const state = await request(app.getHttpServer()).get('/billing/regularization')
-      .set('Cookie', access).expect(200);
-    expect(state.body).toMatchObject({
-      billingManagementAllowed: false, pendingCheckout: null, recoveryQuote: null,
-      plans: [], gateways: [],
-    });
-    const server = app.getHttpServer();
-    await request(server).get(`/billing/payments/${COMPANY_ID}`).set('Cookie', access)
-      .expect(403).expect(({ body }) => expect(body.code).toBe('COMPANY_BILLING_ACCESS_REQUIRED'));
-    for (const route of ['/billing/checkout', `/billing/subscriptions/${COMPANY_ID}/cancel`]) {
-      await request(server).post(route).set('Origin', origin).set('Cookie', access).send({})
+    const member = fixture.memberships[0];
+    const { role, unitAccessMode } = member;
+    try {
+      fixture.memberships[0].role = 'ADMIN';
+      fixture.memberships[0].unitAccessMode = 'RESTRICTED';
+      const session = await login('member@example.test').expect(200);
+      const access = cookie(session, ACCESS_COOKIE);
+      await request(app.getHttpServer()).post('/auth/tenant')
+        .set('Origin', origin).set('Cookie', access).send({ companyId: COMPANY_ID }).expect(200);
+      const state = await request(app.getHttpServer()).get('/billing/regularization')
+        .set('Cookie', access).expect(200);
+      expect(state.body).toMatchObject({
+        billingManagementAllowed: false, pendingCheckout: null, recoveryQuote: null,
+        plans: [], gateways: [],
+      });
+      const server = app.getHttpServer();
+      await request(server).get(`/billing/payments/${COMPANY_ID}`).set('Cookie', access)
         .expect(403).expect(({ body }) => expect(body.code).toBe('COMPANY_BILLING_ACCESS_REQUIRED'));
+      for (const route of ['/billing/checkout', `/billing/subscriptions/${COMPANY_ID}/cancel`]) {
+        await request(server).post(route).set('Origin', origin).set('Cookie', access).send({})
+          .expect(403).expect(({ body }) => expect(body.code).toBe('COMPANY_BILLING_ACCESS_REQUIRED'));
+      }
+      fixture.memberships[0].unitAccessMode = 'ALL';
+      await request(server).post('/billing/checkout').set('Origin', origin)
+        .set('Cookie', access).send({}).expect(400);
+    } finally {
+      Object.assign(member, { role, unitAccessMode });
     }
-    fixture.memberships[0].unitAccessMode = 'ALL';
-    await request(server).post('/billing/checkout').set('Origin', origin)
-      .set('Cookie', access).send({}).expect(400);
   });
   it('one authorized company never becomes implicitly selected', async () => {
     fixture.memberships[1].isActive = false;
