@@ -1,3 +1,4 @@
+import { SaasAmendmentsService } from './saas-amendments.service.js';
 import { AuthRateLimit } from '../auth/auth-rate-limit.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { AuthService } from '../auth/auth.service.js';
@@ -170,6 +171,38 @@ export class CommercialController {
     return this.regularization.cancel(req.tenant!.companyId, id, body);
   }
 }
+@Controller('billing/amendments')
+@UseGuards(TenantGuard)
+@TenantRoles('OWNER', 'ADMIN')
+@BillingRecovery()
+export class SaasAmendmentsController {
+  constructor(@Inject(SaasAmendmentsService) private readonly service: SaasAmendmentsService) {}
+  @Get() list(@Req() req: AuthRequest) {
+    return this.service.list(req.tenant!.companyId);
+  }
+  @Post('quote') quote(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.service.quote(req.tenant!.companyId, body);
+  }
+  @Post('checkout') checkout(@Req() req: AuthRequest, @Body() body: unknown) {
+    return this.service.checkout(req.tenant!.companyId, body);
+  }
+  @Post(':id/cancel') cancel(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.service.cancel(req.tenant!.companyId, id);
+  }
+}
+
+@Controller('billing/addon-offers')
+@UseGuards(AdminGuard)
+export class SaasAddonOffersController {
+  constructor(@Inject(SaasAmendmentsService) private readonly service: SaasAmendmentsService) {}
+  @Post(':planId') save(
+    @Req() req: AuthRequest, @Param('planId', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.saveOffer(req.auth.user.id, id, body);
+  }
+}
+
 @Controller('billing')
 @UseGuards(AuthGuard)
 export class CommercialStateController {
@@ -196,6 +229,8 @@ export class CommercialStateController {
     QaSimulationController,
     CommercialStateController,
     CommercialController,
+    SaasAmendmentsController,
+    SaasAddonOffersController,
     LifecycleController,
     GatewaysController,
     PaymentsController,
@@ -214,6 +249,7 @@ export class CommercialStateController {
     GatewayRegistry,
     SecretVault,
     PaymentsService,
+    SaasAmendmentsService,
     WebhookProcessor,
   ],
 })

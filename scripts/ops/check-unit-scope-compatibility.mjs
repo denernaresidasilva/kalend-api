@@ -25,6 +25,20 @@ if(kind==='api'){
       const proof=JSON.parse(readFileSync(join(target,'dist/release.json'),'utf8'));
       if (needsClub !== true || proof.clubFundingVersion !== 1) throw Error('CLUB_COMPATIBLE_ROLLBACK_REQUIRED');
     }
+    const [{ amendmentsTable }] = (await client.query(
+      `SELECT to_regclass('public."SaasAmendment"') IS NOT NULL AS "amendmentsTable"`
+    )).rows;
+    if (amendmentsTable) {
+      const [{ needsAmendments }] = (await client.query(`SELECT EXISTS (
+        SELECT 1 FROM public."SaasAmendment" a
+        JOIN public."Payment" p ON p.id = a."paymentId"
+        WHERE a."endsAt" > CURRENT_TIMESTAMP AND p.status IN ('PENDING', 'APPROVED', 'FAILED', 'OVERDUE')
+      ) AS "needsAmendments"`)).rows;
+      if (needsAmendments) {
+        const proof = JSON.parse(readFileSync(join(target, 'dist/release.json'), 'utf8'));
+        if (proof.saasAmendmentsVersion !== 1) throw Error('SAAS_COMPATIBLE_ROLLBACK_REQUIRED');
+      }
+    }
   }
   await client.query('ROLLBACK');
  }finally{await client.end();}

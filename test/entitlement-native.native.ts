@@ -1,6 +1,10 @@
+import { StripeAdapter } from '../src/billing/adapters/stripe.adapter.js';
+import { SaasAmendmentsService } from '../src/billing/saas-amendments.service.js';
+import { PaymentsService } from '../src/billing/payments.service.js';
+import { EntitlementsService } from '../src/billing/entitlements.service.js';
 import { nativeTarget } from './support/native-postgres.js';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -478,4 +482,129 @@ it('retains the paid term after scheduled SaaS cancellation and grants no grace 
   } finally {
     vi.useRealTimers();
   }
+});
+
+
+async function amendmentFixture() {
+  const base = await payment();
+  await event(base, 'APPROVED');
+  await db.membership.create({ data: { companyId, userId: adminId, role: 'OWNER' } });
+  const config = await db.gatewayConfiguration.upsert({
+    where: { gateway: 'STRIPE' }, update: {},
+    create: { gateway: 'STRIPE', environment: 'SANDBOX', status: 'CONNECTED', enabled: true },
+  });
+  const provider = { createCharge: vi.fn(async ({ paymentId }: { paymentId: string }) => ({
+    externalPaymentId: 'pi_' + paymentId, externalCheckoutId: 'cs_' + paymentId,
+    checkoutUrl: 'https://checkout.stripe.com/test',
+  })) };
+  const registry = { get: () => provider } as never;
+  const gateways = {
+    context: async () => ({ environment: 'SANDBOX', configurationVersion: config.updatedAt, webhookSecret: 'fixture-only' }),
+    get: async () => ({ enabled: true, configured: true, webhookConfigured: true, capabilities: { checkout: true }, status: 'CONNECTED', environment: 'SANDBOX' }),
+  } as never;
+  const service = new SaasAmendmentsService(db as never, gateways, registry,
+    new PaymentsService(db as never, registry, gateways));
+  const rights = new EntitlementsService(db as never);
+  return { service, provider, rights, base };
+}
+
+async function applyAmendment(p: { id: string; amountCents: number; externalPaymentId: string | null },
+  status: 'APPROVED' | 'FAILED' | 'REFUNDED' | 'CANCELED') {
+  return processor.processVerified('STRIPE', {
+    eventId: `${p.id}:${status}`, type: 'payment_intent', environment: 'SANDBOX',
+    externalPaymentId: p.externalPaymentId!, externalReference: p.id,
+    amountCents: p.amountCents, currency: 'BRL', status,
+  });
+}
+
+async function approveAmendmentThroughSignedWebhook(p: { id: string; amountCents: number; externalPaymentId: string | null }) {
+  const adapter = new StripeAdapter();
+  const event = {
+    id: 'evt_amendment', type: 'payment_intent.succeeded', livemode: false,
+    data: { object: { id: p.externalPaymentId } },
+  };
+  const raw = Buffer.from(JSON.stringify(event));
+  const secret = 'isolated-test-webhook-secret';
+  const timestamp = Math.floor(Date.now() / 1000);
+  const digest = createHmac('sha256', secret).update(`${timestamp}.`).update(raw).digest('hex');
+  vi.spyOn(adapter, 'getPayment').mockResolvedValue({
+    eventId: 'verified-fixture', type: 'payment_intent', environment: 'SANDBOX',
+    externalPaymentId: p.externalPaymentId!, externalReference: p.id,
+    amountCents: p.amountCents, currency: 'BRL', status: 'APPROVED',
+  });
+  const webhook = new WebhookProcessor(db as never, { get: () => adapter } as never,
+    { context: async () => ({ environment: 'SANDBOX', webhookSecret: secret }) } as never);
+  const headers = { 'stripe-signature': `t=${timestamp},v1=${digest}` };
+  await expect(webhook.receive('STRIPE', Buffer.from(raw + '\n'), headers)).rejects.toThrow();
+  await webhook.receive('STRIPE', raw, headers);
+  await webhook.receive('STRIPE', raw, headers);
+}
+
+it('funds SaaS addon capacity only once, isolates failures and revokes a fully refunded addon', async () => {
+  vi.stubEnv('SAAS_AMENDMENTS_SANDBOX', 'true');
+  try {
+    const { service, provider, rights, base } = await amendmentFixture();
+    await db.plan.update({ where: { id: planId }, data: { maxProfessionals: 1 } });
+    const offer = await service.saveOffer(adminId, planId, {
+      code: 'extra_pro', name: 'Profissional adicional', resource: 'PROFESSIONALS',
+      billingInterval: 'MONTHLY', unitPriceCents: 1500, maxQuantity: 4,
+    });
+    const selection = { kind: 'ADDON', offerId: offer.id, quantity: 2 };
+    const quote = await service.quote(companyId, selection);
+    expect(quote.endsAt).toEqual(base.periodEnd);
+    const input = { ...selection, idempotencyKey: 'same-order', expectedAmountCents: quote.amountCents };
+    const purchase = await service.checkout(companyId, input);
+    expect((await service.checkout(companyId, input)).id).toBe(purchase.id);
+    expect(provider.createCharge).toHaveBeenCalledOnce();
+    expect((await rights.current(companyId)).plan.maxProfessionals).toBe(1);
+    await applyAmendment(purchase, 'FAILED');
+    await expect(service.checkout(companyId, { ...input, idempotencyKey: 'another-order' }))
+      .rejects.toThrow('CHECKOUT_ALREADY_PENDING');
+    expect((await rights.current(companyId)).plan.maxProfessionals).toBe(1);
+    await approveAmendmentThroughSignedWebhook(purchase);
+    expect((await rights.current(companyId)).plan.maxProfessionals).toBe(3);
+    expect(await db.paymentEvidence.count({ where: { subscriptionId: base.subscriptionId! } })).toBe(1);
+    const row = await db.saasAmendment.findUniqueOrThrow({ where: { paymentId: purchase.id } });
+    await service.cancel(companyId, row.id);
+    expect((await rights.current(companyId)).plan.maxProfessionals).toBe(3);
+    await applyAmendment(purchase, 'REFUNDED');
+    expect((await rights.current(companyId)).plan.maxProfessionals).toBe(1);
+    expect(await access()).toBe(1);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('preserves the purchased plan during a prorated upgrade and a prepaid next-period change', async () => {
+  vi.stubEnv('SAAS_AMENDMENTS_SANDBOX', 'true');
+  try {
+    const { service, rights, base } = await amendmentFixture();
+    await db.plan.update({ where: { id: planId }, data: { maxProfessionals: 2 } });
+    const target = await db.plan.create({ data: { code: randomUUID(), name: 'New offer',
+      monthlyPriceCents: 399, maxProfessionals: 3 } });
+    const selection = { kind: 'UPGRADE', targetPlanId: target.id };
+    const quote = await service.quote(companyId, selection);
+    expect(quote.creditCents).toBeGreaterThan(0);
+    expect(quote.amountCents).toBe(quote.debitCents - quote.creditCents);
+    const upgrade = await service.checkout(companyId, { ...selection,
+      idempotencyKey: 'upgrade', expectedAmountCents: quote.amountCents });
+    expect((await rights.current(companyId)).plan.id).toBe(planId);
+    await applyAmendment(upgrade, 'APPROVED');
+    expect((await rights.current(companyId)).plan.id).toBe(target.id);
+    await expect(db.plan.update({ where: { id: target.id }, data: { maxProfessionals: 1 } }))
+      .rejects.toThrow('SaaS target plan');
+    const lower = await db.plan.create({ data: { code: randomUUID(), name: 'Next offer', monthlyPriceCents: 150, maxProfessionals: 1 } });
+    const next = { kind: 'NEXT_PLAN', targetPlanId: lower.id };
+    const nextQuote = await service.quote(companyId, next);
+    expect(nextQuote.startsAt).toEqual(base.periodEnd);
+    expect(nextQuote.amountCents).toBe(150);
+    const future = await service.checkout(companyId, { ...next,
+      idempotencyKey: 'next-plan', expectedAmountCents: nextQuote.amountCents });
+    await applyAmendment(future, 'APPROVED');
+    await expect(rights.assertLimit(db, companyId, 'professionals', 1)).rejects.toMatchObject({
+      response: { code: 'PLAN_LIMIT_REACHED', limit: 1 },
+    });
+    expect((await rights.current(companyId)).plan.id).toBe(target.id);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(base.periodEnd!);
+    expect((await rights.current(companyId)).plan.id).toBe(lower.id);
+  } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
 });

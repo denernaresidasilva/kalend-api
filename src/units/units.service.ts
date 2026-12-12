@@ -107,10 +107,10 @@ export class UnitsService {
         revision = await this.runtime.confirmed(tx);
         if (!revision) throw new ConflictException({ code: 'UNIT_RELEASE_REQUIRED', message: 'Ativação indisponível até concluir a verificação operacional da versão.' });
         await this.rights.assertFeature(actor.companyId, 'multi_units', tx);
-        const sub = await this.rights.current(actor.companyId, tx),
-          count = await tx.businessUnit.count({ where: { companyId: actor.companyId, active: true, archivedAt: null } });
-        if (sub.plan.maxUnits !== null && count >= sub.plan.maxUnits)
-          throw new ForbiddenException({ code: 'PLAN_LIMIT_REACHED', feature: 'units', current: count, limit: sub.plan.maxUnits, upgradeRequired: true });
+        const count = await tx.businessUnit.count({ where: {
+          companyId: actor.companyId, active: true, archivedAt: null,
+        } });
+        await this.rights.assertLimit(tx, actor.companyId, 'units', count);
       } else {
         if (!unit.activatedAt) throw new ConflictException('Arquive o cadastro em preparação.');
         const scope = { companyId: actor.companyId, unitId: unit.id };

@@ -16,6 +16,7 @@ import { object, string, uuid, boolean, integer } from '../common/validation.js'
 import { nextPeriod } from '../common/period.js';
 import { GatewayRegistry, gatewayName } from './gateway.provider.js';
 import { GatewaysService } from './gateways.service.js';
+import type { GatewayContext, GatewayProvider } from './gateway.types.js';
 import { assertCheckoutCapacity } from './plan-capacity.js';
 @Injectable()
 export class PaymentsService {
@@ -257,6 +258,19 @@ export class PaymentsService {
       throw new ConflictException('IDEMPOTENCY_SCOPE_MISMATCH');
     if (quotedAmount !== undefined && quotedAmount !== payment.amountCents)
       throw new ConflictException('CHECKOUT_PRICE_CHANGED');
+    return this.finishCheckout(payment, provider, context, { taxId });
+  }
+
+  async finishCheckout(
+    payment: Payment,
+    provider: GatewayProvider,
+    context: GatewayContext,
+    options: { taxId?: string; metadataPlanId?: string; name?: string; expiresAt?: Date },
+  ) {
+    if (payment.status !== 'PENDING' && payment.creationState !== 'CREATED')
+      throw new ConflictException('CHECKOUT_NO_LONGER_AVAILABLE');
+    const { companyId, billingInterval, recurring } = payment;
+    const planId = options.metadataPlanId ?? payment.planId;
     if (payment.creationState === 'CREATED') return this.view(payment);
     assertAdministrativeAccess(await this.prisma.company.findUnique({ where: { id: companyId } }));
     const owner = await this.prisma.membership.findFirst({
@@ -268,10 +282,12 @@ export class PaymentsService {
       },
       select: { user: { select: { name: true, email: true } } },
     });
-    if (!owner || !payment.subscriptionId || !payment.planId)
+    if (options.expiresAt && +options.expiresAt - Date.now() < 31 * 60000)
+      throw new ConflictException('SAAS_CHECKOUT_QUOTE_EXPIRED');
+    if (!owner || !payment.subscriptionId || !planId)
       throw new BadRequestException('BILLING_OWNER_REQUIRED');
     const claimed = await this.prisma.payment.updateMany({
-      where: { id: payment.id, creationState: 'READY' },
+      where: { id: payment.id, creationState: 'READY', status: 'PENDING' },
       data: { creationState: 'CREATING', creationStartedAt: new Date() },
     });
     if (!claimed.count)
@@ -281,21 +297,24 @@ export class PaymentsService {
         paymentId: payment.id,
         companyId,
         subscriptionId: payment.subscriptionId,
-        planId: payment.planId,
+        planId,
         amountCents: payment.amountCents,
         currency: payment.currency,
         billingInterval,
         idempotencyKey: payment.id,
-        name: `Kalend ${billingInterval}`,
+        name: options.name ?? `Kalend ${billingInterval}`,
         payerName: owner.user.name,
         email: owner.user.email,
-        taxId,
+        taxId: options.taxId,
+        ...(options.expiresAt ? { expiresAt: Math.floor(+options.expiresAt / 1000) } : {}),
         dueDate: payment.periodStart!.toISOString().slice(0, 10),
       };
       const charge = recurring
         ? await provider.createSubscription!(chargeInput, context)
         : await provider.createCharge(chargeInput, context);
       payment = await this.prisma.$transaction(async (tx) => {
+        if (charge.externalSubscriptionId && !recurring)
+          throw new ConflictException('GATEWAY_REFERENCE_MISMATCH');
         if (charge.externalSubscriptionId)
           await tx.subscription.update({
             where: { id: payment!.subscriptionId! },

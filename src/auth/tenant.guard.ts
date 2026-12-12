@@ -19,9 +19,12 @@ export const BillingRecovery = () =>
 export function billingRecoveryAllowed(method: string, path = '') {
   const route = path.replace(/\/$/, '');
   return (
-    (method === 'GET' && /^\/billing\/payments\/[^/]+$/.test(route)) ||
+    (method === 'GET' && (route === '/billing/amendments' || /^\/billing\/payments\/[^/]+$/.test(route))) ||
     (method === 'POST' &&
       (route === '/billing/checkout' ||
+        route === '/billing/amendments/quote' ||
+        route === '/billing/amendments/checkout' ||
+        /^\/billing\/amendments\/[^/]+\/cancel$/.test(route) ||
         /^\/billing\/subscriptions\/[^/]+\/cancel$/.test(route)))
   );
 }

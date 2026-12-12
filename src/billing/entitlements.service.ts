@@ -2,14 +2,16 @@ import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { assertAdministrativeAccess } from './company-policy.js';
+import { effectiveSaasPlan, nextSaasQuota } from './saas-amendment-policy.js';
 import { entitledWhere } from './commercial-policy.js';
 @Injectable()
 export class EntitlementsService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
   async current(companyId: string, tx: Prisma.TransactionClient = this.prisma) {
     assertAdministrativeAccess(await tx.company.findUnique({ where: { id: companyId } }));
+    const now = new Date();
     const sub = await tx.subscription.findFirst({
-      where: entitledWhere(companyId),
+      where: entitledWhere(companyId, now),
       include: { plan: { include: { features: true } } },
       orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
     });
@@ -18,7 +20,9 @@ export class EntitlementsService {
         code: 'SUBSCRIPTION_REQUIRED',
         regularizationRequired: true,
       });
-    return sub;
+    if (sub.status !== 'ACTIVE' || !sub.currentPeriodEnd || sub.currentPeriodEnd <= now)
+      return sub;
+    return { ...sub, plan: await effectiveSaasPlan(tx, sub, now) };
   }
   /** Call inside the SAME serializable transaction as resource creation; current comes from DB, never HTTP. */
   async assertLimit(
@@ -42,7 +46,11 @@ export class EntitlementsService {
       units: 'maxUnits',
       messages: 'maxMessages',
     } as const;
-    const limit = sub.plan[key[feature]];
+    const currentLimit = sub.plan[key[feature]];
+    const nextLimit = sub.status === 'ACTIVE' && sub.currentPeriodEnd
+      ? await nextSaasQuota(tx, companyId, feature) : null;
+    const limit = currentLimit === null ? nextLimit
+      : nextLimit === null ? currentLimit : Math.min(currentLimit, nextLimit);
     if (limit !== null && current + increment > limit)
       throw new ForbiddenException({
         code: 'PLAN_LIMIT_REACHED',

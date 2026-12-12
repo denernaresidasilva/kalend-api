@@ -78,6 +78,10 @@ export class StripeAdapter implements GatewayProvider {
       'line_items[0][price_data][unit_amount]': String(i.amountCents),
       'line_items[0][price_data][product_data][name]': i.name,
     });
+    if (i.expiresAt !== undefined) {
+      p.set('expires_at', String(i.expiresAt));
+      p.set('payment_method_types[0]', 'card');
+    }
     const metadata = {
       paymentId: i.paymentId,
       companyId: i.companyId,
@@ -265,6 +269,18 @@ export class StripeAdapter implements GatewayProvider {
       live(r.livemode, c);
       if (r.client_reference_id !== i.paymentId)
         throw new BadRequestException('GATEWAY_REFERENCE_MISMATCH');
+      if (r.status === 'expired' && r.payment_status === 'unpaid' && !r.subscription) {
+        const payment = r.payment_intent ? await this.getPayment(id(r.payment_intent), c) : null;
+        if (payment && (payment.externalReference !== i.paymentId ||
+            !['PENDING', 'FAILED', 'CANCELED'].includes(payment.status)))
+          throw new BadRequestException('GATEWAY_REFERENCE_MISMATCH');
+        return [{
+          eventId: eventId(id(r.id), 'CANCELED'), type: 'checkout.session.expired',
+          externalPaymentId: payment?.externalPaymentId ?? id(r.id), externalReference: i.paymentId,
+          environment: c.environment, status: 'CANCELED',
+          amountCents: cents(r.amount_total), currency: String(r.currency).toUpperCase(),
+        }];
+      }
       subscriptionId = r.subscription ?? subscriptionId;
     } else if (!subscriptionId)
       throw new ServiceUnavailableException('GATEWAY_REFERENCE_REQUIRED');
@@ -324,6 +340,7 @@ export class StripeAdapter implements GatewayProvider {
     if (
       [
         'checkout.session.completed',
+        'checkout.session.expired',
         'checkout.session.async_payment_succeeded',
         'checkout.session.async_payment_failed',
       ].includes(e.type)

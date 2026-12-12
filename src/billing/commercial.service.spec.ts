@@ -277,6 +277,7 @@ describe('commercial access', () => {
     'cancels externally before local transition, atPeriodEnd=%s',
     async (atPeriodEnd) => {
       const db = {
+        saasAmendment: { count: vi.fn().mockResolvedValue(0) },
         subscription: {
           findFirst: vi.fn().mockResolvedValue({
             id: 'sub',

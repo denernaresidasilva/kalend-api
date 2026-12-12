@@ -100,7 +100,9 @@ export class RegularizationService {
       ? { provider: recovery.gateway, environment: recovery.environment } : null;
     const latestPayment = last
       ? await this.prisma.payment.findFirst({
-          where: { companyId, subscriptionId: last.id },
+          where: { companyId, subscriptionId: last.id, OR: [
+            { amendment: null }, { amendment: { kind: 'NEXT_PLAN' } },
+          ] },
           select: { status: true },
           orderBy: { createdAt: 'desc' },
         })
@@ -211,6 +213,12 @@ export class RegularizationService {
       (sub.status !== 'ACTIVE' || !sub.currentPeriodEnd || sub.currentPeriodEnd <= new Date())
     )
       throw new BadRequestException('SUBSCRIPTION_HAS_NO_CURRENT_PERIOD');
+    if (!atPeriodEnd && sub.currentPeriodEnd && sub.currentPeriodEnd > new Date() &&
+      await this.prisma.saasAmendment.count({ where: {
+        companyId, subscriptionId: sub.id, endsAt: { gt: new Date() },
+        payment: { status: { in: ['PENDING', 'APPROVED'] } },
+      } }))
+      throw new BadRequestException('SAAS_AMENDMENT_PERIOD_IN_PROGRESS');
     if (sub.externalSubscriptionId) {
       const gateway = gatewayName(sub.gateway),
         provider = this.registry.get(gateway),

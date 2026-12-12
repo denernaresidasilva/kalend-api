@@ -34,7 +34,10 @@ export class LifecycleService {
     const payments = await this.prisma.$queryRaw<ReconciliationTarget[]>`
       WITH targets AS (
         SELECT p.id, p.gateway, p.environment, p.recurring,
-          p."externalPaymentId", p."externalCheckoutId", p."updatedAt",
+          CASE WHEN p.gateway = 'STRIPE' AND p."externalCheckoutId" IS NOT NULL AND
+            EXISTS (SELECT 1 FROM public."SaasAmendment" a WHERE a."paymentId" = p.id)
+          THEN NULL ELSE p."externalPaymentId" END AS "externalPaymentId",
+          p."externalCheckoutId", p."updatedAt",
           CASE WHEN p.recurring THEN s."externalSubscriptionId" END AS "externalSubscriptionId",
           row_number() OVER (
             PARTITION BY CASE WHEN p.recurring AND s."externalSubscriptionId" IS NOT NULL

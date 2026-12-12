@@ -326,7 +326,7 @@ export class BillingDomain {
     };
     let p = await tx.payment.findUnique({
       where: externalWhere,
-      include: { subscription: true },
+      include: { subscription: true, amendment: true },
     });
     if (!p && e.externalReference)
       p = await tx.payment.findFirst({
@@ -339,7 +339,7 @@ export class BillingDomain {
             { externalPaymentId: e.externalPaymentId },
           ],
         },
-        include: { subscription: true },
+        include: { subscription: true, amendment: true },
       });
     if (!p && e.externalSubscriptionId) {
       const sub = await tx.subscription.findUnique({
@@ -354,8 +354,8 @@ export class BillingDomain {
       if (sub && sub.expectedAmountCents !== null) {
         // First charge binds to the pending intent; later invoices receive distinct immutable periods.
         p = await tx.payment.findFirst({
-          where: { subscriptionId: sub.id, externalPaymentId: null },
-          include: { subscription: true },
+          where: { subscriptionId: sub.id, externalPaymentId: null, recurring: true },
+          include: { subscription: true, amendment: true },
           orderBy: { createdAt: 'asc' },
         });
         if (!p) {
@@ -405,25 +405,29 @@ export class BillingDomain {
               periodStart: start,
               periodEnd: end,
             },
-            include: { subscription: true },
+            include: { subscription: true, amendment: true },
           });
         }
       }
     }
+    const amendment = p?.amendment;
+    const supplemental = amendment && amendment.kind !== 'NEXT_PLAN';
     if (
       !p ||
       !p.subscription ||
+      (supplemental && (gateway !== 'STRIPE' || !!e.externalSubscriptionId)) ||
+      (amendment && p.status === 'CANCELED' && e.status !== 'CANCELED') ||
       p.gateway !== gateway ||
       p.environment !== e.environment ||
       (p.subscription.environment !== null &&
         p.subscription.environment !== undefined &&
         p.subscription.environment !== e.environment) ||
       p.subscription.companyId !== p.companyId ||
-      p.subscription.planId !== p.planId ||
+      (supplemental ? p.planId !== null : p.subscription.planId !== p.planId) ||
       p.amountCents !== e.amountCents ||
       p.currency !== e.currency ||
       (e.companyId && e.companyId !== p.companyId) ||
-      (e.planId && e.planId !== p.planId) ||
+      (e.planId && e.planId !== (supplemental ? p.subscription.planId : p.planId)) ||
       (p.externalPaymentId && p.externalPaymentId !== e.externalPaymentId) ||
       (e.externalSubscriptionId &&
         p.subscription.externalSubscriptionId &&
@@ -479,6 +483,19 @@ export class BillingDomain {
           refundedAt: e.status === 'REFUNDED' ? now : undefined,
         },
       });
+      // Supplemental payments never grant, renew or suspend the base plan.
+      if (supplemental) {
+        if (e.status === 'APPROVED' && now < amendment.endsAt &&
+            await tx.subscription.count({ where: {
+              ...entitledWhere(p.companyId, now), id: sub.id, status: 'ACTIVE',
+              currentPeriodEnd: amendment.endsAt,
+            } }))
+          await tx.saasAmendment.updateMany({
+            where: { id: amendment.id, activatedAt: null },
+            data: { activatedAt: now },
+          });
+        return { paymentId: p.id, companyId: p.companyId };
+      }
       if (fullRefund || chargeback)
         await tx.paymentEvidence.updateMany({
           where: { paymentId: p.id, status: 'APPLIED', revokedAt: null },
@@ -495,15 +512,21 @@ export class BillingDomain {
             reviewReason: 'PARTIAL_REFUND_REVIEW_REQUIRED',
           },
         });
-      if (e.status === 'APPROVED' && sub.status !== 'CANCELED')
-        await this.activatePaid(tx, p, now);
+      if (e.status === 'APPROVED' && sub.status !== 'CANCELED') {
+        const applied = await this.activatePaid(tx, p, now);
+        if (amendment && applied)
+          await tx.saasAmendment.updateMany({
+            where: { id: amendment.id, activatedAt: null },
+            data: { activatedAt: now },
+          });
+      }
       if (
         sub.status !== 'CANCELED' &&
         (((fullRefund || chargeback) && p.periodEnd?.getTime() === sub.currentPeriodEnd?.getTime() &&
           !(await tx.subscription.count({
             where: { ...entitledWhere(p.companyId, now), id: sub.id },
           }))) ||
-          (['FAILED', 'OVERDUE'].includes(e.status) && sub.status !== 'SUSPENDED' &&
+          (!amendment && ['FAILED', 'OVERDUE'].includes(e.status) && sub.status !== 'SUSPENDED' &&
             (!sub.currentPeriodEnd || sub.currentPeriodEnd <= now)))
       ) {
         await tx.subscription.update({

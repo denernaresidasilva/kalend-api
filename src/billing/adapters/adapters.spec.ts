@@ -466,3 +466,23 @@ it('PagBank recurring refund has stable provider refund identity and delta amoun
     refundedAmountCents: 100,
   });
 });
+
+
+it('clears an expired Stripe checkout with a previously refused payment intent after verifying both resources', async () => {
+  network
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'cs_expired', status: 'expired', payment_status: 'unpaid', livemode: false,
+      amount_total: 9900, currency: 'brl', payment_intent: 'pi_decline', client_reference_id: 'payment-1',
+    })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'pi_decline', livemode: false, status: 'requires_payment_method',
+      amount: 9900, currency: 'brl', last_payment_error: {}, metadata: { paymentId: 'payment-1' },
+    })));
+  await expect(new StripeAdapter().reconcile({
+    paymentId: 'payment-1', externalPaymentId: null, externalCheckoutId: 'cs_expired',
+  }, context)).resolves.toMatchObject([{
+    externalPaymentId: 'pi_decline', externalReference: 'payment-1', status: 'CANCELED',
+    amountCents: 9900, currency: 'BRL',
+  }]);
+  expect(network).toHaveBeenCalledTimes(2);
+});

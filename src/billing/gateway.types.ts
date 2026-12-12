@@ -23,6 +23,7 @@ export interface ChargeInput {
   email: string;
   taxId?: string;
   dueDate: string;
+  expiresAt?: number;
 }
 export interface ChargeResult {
   externalPaymentId?: string;
