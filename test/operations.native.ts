@@ -622,9 +622,18 @@ import { createHmac } from 'node:crypto';
 import { GatewayRegistry } from '../src/billing/gateway.provider.js';
 import { vi } from 'vitest';
 it('HTTP signed card cycles verify the provider, decline, retry concurrently and refund without POS revenue', async () => {
-  const c = await loyaltyCustomer(),
+  const c = await waitingCustomer(),
     def = await clubDefinition(),
     now = new Date();
+  await db.companyCommunicationTemplate.create({
+    data: {
+      companyId: a.id,
+      event: 'OP_CLIENT_SUBSCRIPTION_DECLINED',
+      channel: 'PUSH',
+      enabled: true,
+      content: { title: 'Mensalidade', text: 'Recusa em {{servico}}' },
+    },
+  });
   const sub = await db.posClientSubscription.create({
     data: {
       companyId: a.id,
@@ -758,11 +767,35 @@ it('HTTP signed card cycles verify the provider, decline, retry concurrently and
     amount = 1;
     await send().expect(409);
     amount = 99;
-    await send().expect(201);
+    for (const [remote, expected] of [
+      ['pending', 'PENDING'],
+      ['in_process', 'PROCESSING'],
+      ['pending', 'PROCESSING'],
+      ['rejected', 'DECLINED'],
+    ]) {
+      state = remote;
+      await send().expect(201);
+      const entry = await db.clientCyclePayment.findFirstOrThrow({
+        where: { companyId: a.id },
+      });
+      expect(entry.status).toBe(expected);
+      expect(entry.paidAt).toBeNull();
+    }
     expect(await db.posPackageSession.count()).toBe(0);
     expect(
       await db.notification.count({ where: { userId: c.actor.userId } }),
     ).toBe(1);
+    await send().expect(201);
+    const queued = await db.globalCommunicationOutbox.findMany({
+      where: { event: 'OP_CLIENT_SUBSCRIPTION_DECLINED' },
+    });
+    expect(queued).toHaveLength(1);
+    expect(
+      await operationalRecipient(db as never, queued[0], 'PUSH'),
+    ).not.toBeNull();
+    expect(
+      await operationalRecipient(db as never, queued[0], 'WHATSAPP'),
+    ).toBeNull();
     state = 'approved';
     await Promise.all([
       send().expect(201),
@@ -773,6 +806,9 @@ it('HTTP signed card cycles verify the provider, decline, retry concurrently and
     expect(await service.sync(c.actor, sub.id)).toEqual({ checked: 1 });
     expect(await db.posPackageSession.count()).toBe(1);
     expect(await db.posSale.count()).toBe(0);
+    expect(
+      await operationalRecipient(db as never, queued[0], 'PUSH'),
+    ).toBeNull();
     state = 'refunded';
     await send().expect(201);
     expect((await db.posPackageWallet.findFirstOrThrow()).status).toBe(

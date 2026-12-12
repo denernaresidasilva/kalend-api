@@ -853,3 +853,9 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - Actions API 48957545011 aprovou a qualidade de 49aaf6e e bloqueou o deploy em FRESH_RESTORED_DEV_BACKUP_REQUIRED. Web 48957552145 concluiu o deploy automático de d91e6d2. No run 48957797803, a consulta de contrato expirou após 15 segundos. Nenhum acesso direto à VPS, backup ou alteração dos controles.
 - A consulta de faturas usa as credenciais do estabelecimento, valida o contrato e reaplica a mesma liquidação transacional. O limite é 100 faturas por consulta, com erro explícito acima disso. A reserva de checkout impede nova contratação quando há comanda de renovação aberta e o recebimento PDV verifica a proteção inversa.
 - Estorno externo acumulado preserva o valor original, impede regressão e recalcula comissões e pontos proporcionalmente. Um atendimento sem entrada fictícia de caixa gerou comissão de 1.000 centavos, reduzida a 696 com estorno de 3.000 em 9.900 centavos e zerada no estorno total. A Web 31fa40e oferece consulta e detalha os estornos.
+
+### Verificação dos estados e do consentimento
+
+- Web 31fa40e aprovada no Actions 48958252160, inclusive deploy automático DEV. A operação do módulo segue dependente da API e das migrations, sem homologação externa.
+- API 63d3816 incluiu teste de dois ciclos mensais contíguos e reentrega do primeiro pagamento. A revisão seguinte diferencia pending de in_process/authorized, sem autorizar acesso antecipado. Uma recusa repetida enfileirou um único Push com consentimento, sem WhatsApp e com descarte da notificação obsoleta após aprovação. O aviso abre /painel/cliente.
+- Suite da API com 1.049 unitários aprovados. Os dois casos de migration de templates que excederam 5 s sob carga paralela passaram em execução isolada sem alterar o timeout. A verificação HTTP assinada e os testes de release passaram.

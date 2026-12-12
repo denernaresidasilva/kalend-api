@@ -137,6 +137,9 @@ export class MercadoPagoAdapter implements GatewayProvider {
       companyId: r.metadata?.company_id,
       planId: r.metadata?.plan_id,
       status: refund > 0 ? 'REFUNDED' : status,
+      ...(r.status === 'in_process' || r.status === 'authorized'
+        ? { processing: true }
+        : {}),
       amountCents: cents(r.transaction_amount, true),
       currency: r.currency_id,
       refundedAmountCents: refund,

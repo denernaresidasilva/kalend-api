@@ -31,6 +31,7 @@ export interface ChargeResult {
   checkoutUrl?: string;
 }
 export interface VerifiedEvent {
+  processing?: boolean;
   environment: Environment;
   eventId: string;
   type: string;

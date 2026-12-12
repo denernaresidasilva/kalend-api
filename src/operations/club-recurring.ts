@@ -506,7 +506,9 @@ export class ClubRecurring {
             : e.status === 'CANCELED'
               ? 'CANCELLED'
               : e.status === 'PENDING'
-                ? 'PROCESSING'
+                ? e.processing
+                  ? 'PROCESSING'
+                  : 'PENDING'
                 : 'APPROVED';
       const p = await recordSettlement(
         tx,
@@ -538,7 +540,7 @@ export class ClubRecurring {
                 'Confira o cartão e a renovação do clube ' +
                 sub.definition.name +
                 '.',
-              actionUrl: '/conta',
+              actionUrl: '/painel/cliente',
               actionLabel: 'Ver clube',
             },
           ],
