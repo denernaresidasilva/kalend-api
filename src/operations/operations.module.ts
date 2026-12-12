@@ -1,3 +1,4 @@
+import { ClubRecurring, ClubWebhookController } from './club-recurring.js';
 import { InventoryTransfersService } from './inventory-transfers.service.js';
 import { UnitsModule } from '../units/units.module.js';
 import { Module } from '@nestjs/common';
@@ -28,6 +29,7 @@ import {
 @Module({
   imports: [AuthModule, BillingModule, UnitsModule],
   controllers: [
+    ClubWebhookController,
     InventoryController,
     GiftCardsController,
     ClientSubscriptionsController,
@@ -39,6 +41,7 @@ import {
     AutomationsController,
   ],
   providers: [
+    ClubRecurring,
     InventoryService,
     InventoryTransfersService,
     GiftCardsService,

@@ -1791,7 +1791,22 @@ model PosPackageMovement {
  @@unique([companyId,sourceKey])
 }
 
+model ClubAgreement {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ subscriptionId String @db.Uuid
+ subscription PosClientSubscription @relation(fields:[subscriptionId,companyId],references:[id,companyId],onDelete:Restrict)
+ externalId String? @unique
+ amountCents Int
+ startsAt DateTime
+ status String @default("CREATING")
+ checkoutUrl String?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@index([companyId,subscriptionId])
+}
 model PosClientSubscription {
+ agreements ClubAgreement[]
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  company Company @relation(fields:[companyId],references:[id],onDelete:Restrict)

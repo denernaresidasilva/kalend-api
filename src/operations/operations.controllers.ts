@@ -1,3 +1,4 @@
+import {ClubRecurring} from './club-recurring.js';
 import { InventoryTransfersService } from './inventory-transfers.service.js';
 import { UnitGuard } from '../units/unit.guard.js';
 import { operator } from '../auth/operator.js';
@@ -131,9 +132,15 @@ export class ClientSubscriptionsController {
   constructor(
     @Inject(ClientSubscriptionsService)
     private readonly service: ClientSubscriptionsService,
+    @Inject(ClubRecurring) private readonly recurring:ClubRecurring,
     @Inject(ClientServiceGatewayService)
     private readonly serviceGateway: ClientServiceGatewayService,
   ) {}
+  @Get('revenue') @TenantRoles('OWNER','ADMIN') revenue(@Req() r:AuthRequest){return this.service.revenue(operator(r))}
+  @Get('offers') @TenantRoles('CLIENT') offers(@Req() r:AuthRequest){return this.recurring.offers(operator(r))}
+  @Post('offers/:id/checkout') @TenantRoles('CLIENT') enroll(@Req() r:AuthRequest,@Param('id',new ParseUUIDPipe()) id:string,@Body() input:unknown){return this.recurring.checkout(operator(r),id,input,true)}
+  @Post(':id/checkout') @TenantRoles('CLIENT') checkout(@Req() r:AuthRequest,@Param('id',new ParseUUIDPipe()) id:string,@Body() input:unknown){return this.recurring.checkout(operator(r),id,input)}
+  @Post(':id/stop-card') @TenantRoles('CLIENT','OWNER','ADMIN') stopCard(@Req() r:AuthRequest,@Param('id',new ParseUUIDPipe()) id:string){return this.recurring.stop(operator(r),id)}
   @Get('gateway') @TenantRoles('OWNER', 'ADMIN') gateway(@Req() r: AuthRequest) {
     return this.serviceGateway.get(operator(r));
   }

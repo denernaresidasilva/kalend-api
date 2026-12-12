@@ -25,6 +25,32 @@ export class ClientServiceGatewayService {
     @Inject(GatewayRegistry) private readonly registry: GatewayRegistry,
   ) {}
 
+  async context(companyId: string, creating = false) {
+    const row = await this.db.clientServiceGatewayConfiguration.findUnique({
+      where: { companyId },
+    });
+    if (
+      !row?.lastValidatedAt ||
+      !row.credentialsEncrypted ||
+      !row.webhookSecretEncrypted ||
+      row.environment !== 'SANDBOX' ||
+      (creating && process.env.CLUB_SANDBOX_CHECKOUT !== 'true')
+    )
+      throw new ConflictException('Gateway de testes indisponível.');
+    return {
+      environment: row.environment,
+      configurationVersion: row.updatedAt,
+      credentials: this.vault.decrypt(
+        row.credentialsEncrypted,
+        scope(companyId, row.environment, 'credentials'),
+      ),
+      webhookSecret: this.vault.decrypt(
+        row.webhookSecretEncrypted,
+        scope(companyId, row.environment, 'webhookSecret'),
+      ),
+    };
+  }
+
   async get(actor: Operator) {
     await this.ops.assertRead(actor, ['OWNER', 'ADMIN']);
     await assertCompanySettingsAccess(this.db, actor.companyId, actor.userId);
@@ -68,6 +94,15 @@ export class ClientServiceGatewayService {
           'Ao trocar o ambiente, informe as duas credenciais novamente.',
         );
 
+      if (
+        old &&
+        (await tx.clubAgreement.findFirst({
+          where: { companyId: actor.companyId, status: { not: 'CANCELLED' } },
+        }))
+      )
+        throw new ConflictException(
+          'Há contratos ativos vinculados ao gateway.',
+        );
       const encrypted = (field: 'credentials' | 'webhookSecret') => {
         const value = body[field];
         if (value === undefined)

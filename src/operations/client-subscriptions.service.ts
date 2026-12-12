@@ -1,4 +1,4 @@
-import {assertCompanySettingsAccess} from '../units/company-settings-access.js';
+import { assertCompanySettingsAccess } from '../units/company-settings-access.js';
 import {
   BadRequestException,
   ConflictException,
@@ -20,7 +20,10 @@ export class ClientSubscriptionsService {
     @Inject(OperationsService) private readonly ops: OperationsService,
   ) {}
   async list(actor: Operator, own = false) {
-    await this.ops.assertRead(actor,own?['CLIENT']:['OWNER','ADMIN','RECEPTIONIST']);
+    await this.ops.assertRead(
+      actor,
+      own ? ['CLIENT'] : ['OWNER', 'ADMIN', 'RECEPTIONIST'],
+    );
     const customer = own
       ? await this.db.customerProfile.findFirst({
           where: { companyId: actor.companyId, userId: actor.userId },
@@ -35,6 +38,10 @@ export class ClientSubscriptionsService {
       include: {
         company: { select: { timezone: true } },
         customer: { select: { name: true } },
+        agreements: {
+          where: { status: { not: 'CANCELLED' } },
+          select: { status: true, amountCents: true, startsAt: true },
+        },
         definition: {
           select: {
             name: true,
@@ -53,7 +60,17 @@ export class ClientSubscriptionsService {
             endsAt: true,
             status: true,
             paidAt: true,
-            payments:{select:{channel:true,status:true,amountCents:true,currency:true,paidAt:true,createdAt:true},orderBy:{createdAt:'desc'}},
+            payments: {
+              select: {
+                channel: true,
+                status: true,
+                amountCents: true,
+                currency: true,
+                paidAt: true,
+                createdAt: true,
+              },
+              orderBy: { createdAt: 'desc' },
+            },
             sourceWalletId: true,
           },
           orderBy: { ordinal: 'desc' },
@@ -83,7 +100,8 @@ export class ClientSubscriptionsService {
       actor,
       action === 'CANCEL' ? ['OWNER', 'ADMIN', 'CLIENT'] : ['OWNER', 'ADMIN'],
       async (tx) => {
-        if(actor.role!=='CLIENT')await assertCompanySettingsAccess(tx,actor.companyId,actor.userId);
+        if (actor.role !== 'CLIENT')
+          await assertCompanySettingsAccess(tx, actor.companyId, actor.userId);
         if (
           actor.role === 'CLIENT' &&
           !(await tx.posClientSubscription.findFirst({
@@ -109,6 +127,10 @@ export class ClientSubscriptionsService {
           where: { id, companyId: actor.companyId },
         });
         if (!subscription) throw new NotFoundException();
+        if (action === 'CANCEL' && subscription.renewalMode === 'CARD')
+          throw new ConflictException(
+            'Cancele a cobrança automática no gateway primeiro.',
+          );
         if (
           action === 'RESUME' &&
           !(await tx.posClientSubscriptionCycle.findFirst({
@@ -120,7 +142,10 @@ export class ClientSubscriptionsService {
               endsAt: { gt: new Date() },
               sourceWallet: {
                 status: 'ACTIVE',
-                OR: [{sourceSale: { status: 'PAID' }},{payment:{status:'APPROVED'}}],
+                OR: [
+                  { sourceSale: { status: 'PAID' } },
+                  { payment: { status: 'APPROVED' } },
+                ],
               },
             },
           }))
@@ -166,12 +191,52 @@ export class ClientSubscriptionsService {
       },
     );
   }
-  async runReconcile(actor:Operator){
-    await this.ops.assertRead(actor,['OWNER','ADMIN']);
-    await assertCompanySettingsAccess(this.db,actor.companyId,actor.userId);
-    return this.reconcile([actor.companyId],actor);
+  async revenue(actor: Operator) {
+    await this.ops.assertRead(actor, ['OWNER', 'ADMIN'], ['reports']);
+    const { companyId } = actor;
+    await assertCompanySettingsAccess(this.db, companyId, actor.userId);
+    const now = new Date(),
+      since = new Date(+now - 30 * 86400000);
+    const [payments, active] = await this.db.$transaction([
+      this.db.clientCyclePayment.groupBy({
+        by: ['channel', 'status'],
+        where: { companyId, createdAt: { gte: since, lte: now } },
+        _sum: { amountCents: true },
+        _count: { _all: true },
+      }),
+      this.db.clubAgreement.aggregate({
+        where: {
+          companyId,
+          status: 'ACTIVE',
+          subscription: {
+            status: 'ACTIVE',
+            cycles: {
+              some: {
+                status: 'PAID',
+                startsAt: { lte: now },
+                endsAt: { gt: now },
+              },
+            },
+          },
+        },
+        _sum: { amountCents: true },
+        _count: { _all: true },
+      }),
+    ]);
+    return {
+      since,
+      now,
+      payments,
+      active: active._count._all,
+      monthlyCents: active._sum.amountCents ?? 0,
+    };
   }
-  async reconcile(companyIds?: string[], initiator?:Operator) {
+  async runReconcile(actor: Operator) {
+    await this.ops.assertRead(actor, ['OWNER', 'ADMIN']);
+    await assertCompanySettingsAccess(this.db, actor.companyId, actor.userId);
+    return this.reconcile([actor.companyId], actor);
+  }
+  async reconcile(companyIds?: string[], initiator?: Operator) {
     const rows = await this.db.posClientSubscription.findMany({
       where: {
         status: 'ACTIVE',
@@ -188,7 +253,12 @@ export class ClientSubscriptionsService {
         this.db.$transaction(
           async (tx) => {
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${row.companyId + ':operations'},0))::text`;
-            if(initiator)await assertCompanySettingsAccess(tx,row.companyId,initiator.userId);
+            if (initiator)
+              await assertCompanySettingsAccess(
+                tx,
+                row.companyId,
+                initiator.userId,
+              );
             const current = await tx.posClientSubscription.findUniqueOrThrow({
               where: { id: row.id },
             });
@@ -238,10 +308,15 @@ export class ClientSubscriptionsService {
                 companyId: row.companyId,
                 subscriptionId: row.id,
                 sourceKey: 'DUE:' + cycle.id,
-                type: 'MANUAL_RENEWAL_DUE',
+                type:
+                  current.renewalMode === 'CARD'
+                    ? 'CARD_RENEWAL_DUE'
+                    : 'MANUAL_RENEWAL_DUE',
                 actorId: owner.userId,
                 reason:
-                  'Período pago terminou. Renovação manual; nenhuma cobrança criada.',
+                  current.renewalMode === 'CARD'
+                    ? 'Aguardando confirmação do cartão.'
+                    : 'Período pago terminou. Renovação manual; nenhuma cobrança criada.',
               },
               update: {},
             });
@@ -252,24 +327,39 @@ export class ClientSubscriptionsService {
                   userId: owner.userId,
                   sourceKey: 'client-subscription-due:' + cycle.id,
                   type: 'CLIENT_SUBSCRIPTION_RENEWAL',
-                  title: 'Clube aguardando renovação manual',
+                  title: 'Clube aguardando renovação',
                   message:
-                    'Um período terminou. Confira o cadastro e abra a renovação no PDV, se solicitada pelo cliente.',
+                    current.renewalMode === 'CARD'
+                      ? 'Pagamento automático ainda não confirmado.'
+                      : 'Um período terminou. Confira o cadastro e abra a renovação no PDV, se solicitada pelo cliente.',
                   actionUrl: '/painel/proprietario',
                   actionLabel: 'Ver clubes',
                 },
               ],
               skipDuplicates: true,
             });
-            await queueCustomerEvent(
-              tx,
-              row.companyId,
-              row.customerId,
-              'OP_CLIENT_SUBSCRIPTION_DUE',
-              cycle.id,
-              { __clientCycleId: cycle.id, servico: row.definition.name },
-            );
-            if(initiator)await tx.posAudit.create({data:{companyId:row.companyId,actorId:initiator.userId,action:'CLIENT_SUBSCRIPTION_RECONCILED',detail:{subscriptionId:row.id,cycleId:cycle.id,externalCharges:0}}});
+            if (current.renewalMode !== 'CARD')
+              await queueCustomerEvent(
+                tx,
+                row.companyId,
+                row.customerId,
+                'OP_CLIENT_SUBSCRIPTION_DUE',
+                cycle.id,
+                { __clientCycleId: cycle.id, servico: row.definition.name },
+              );
+            if (initiator)
+              await tx.posAudit.create({
+                data: {
+                  companyId: row.companyId,
+                  actorId: initiator.userId,
+                  action: 'CLIENT_SUBSCRIPTION_RECONCILED',
+                  detail: {
+                    subscriptionId: row.id,
+                    cycleId: cycle.id,
+                    externalCharges: 0,
+                  },
+                },
+              });
             return true;
           },
           { isolationLevel: 'Serializable', timeout: 10000 },

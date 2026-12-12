@@ -834,3 +834,10 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - Registro por ciclo com referência única, vínculo por empresa e financiamento exclusivo por linha do PDV ou pagamento externo. A migration inclui o histórico do PDV. Estornos do caixa entram em revisão porque podem abranger mais de uma linha.
 - PostgreSQL 16 efêmero, oito cenários do clube aprovados, inclusive rollback, concorrência, isolamento e leitura HTTP com identidade simulada. Transições unitárias, lint, TypeScript e build aprovados. A liquidação externa é interna e ainda não recebe webhooks nesta etapa.
 - Sem acesso à VPS, backup ou homologação externa. O bloqueio anterior de DEV permanece pendente.
+
+### Checkout recorrente e conciliação por webhook
+
+- Actions 48956903152 parou no E2E de estorno parcial do SaaS. A fixture usava dois instantes para um único período. Corrigida a origem temporal, 38 testes de evidências passaram. Sem alteração da regra de acesso.
+- API com adesão e renovação mensal, checkout hospedado, cancelamento confirmado antes da volta ao PDV, conferência de assinatura e leitura da fatura e do pagamento. O cartão fica no provedor. Para substituir o cartão, encerrar a autorização e autorizar outra. A janela de competência admite três dias de diferença e rejeita faturas sem vínculo.
+- Somente sandbox, condicionado a CLUB_SANDBOX_CHECKOUT=true, CLUB_RETURN_URL HTTPS, credenciais de teste validadas e webhook /webhooks/client-services/{companyId} com subscription_preapproval e subscription_authorized_payment. Nenhum segredo ou acesso remoto usado. Falha ambígua na criação mantém reserva até confirmação, sem repetir o POST.
+- Teste HTTP assinado com PostgreSQL e provedor simulado aprovado, inclusive recusa, concorrência e estorno. Push, WhatsApp e e-mail dependem de consentimento e modelos ativos. Relatório separa cartão de teste e PDV. Nenhuma cobrança, entrega ou tokenização externa homologada.

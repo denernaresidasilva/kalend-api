@@ -7,7 +7,7 @@ const saleEvents=new Set(['OP_ATTENDANCE_STARTED','OP_SERVICE_COMPLETED','OP_REC
 /** Derive context from a persisted owned fact, never from caller-supplied unit metadata. */
 export async function operationalBinding(db:OperationalUnitDb,event:string,companyId:string,customerId:string,v:Prisma.InputJsonObject):Promise<OperationalBinding|null>{
  let unitId:string|null|undefined;
- if(event==='OP_CLIENT_SUBSCRIPTION_DUE'){
+ if(event==='OP_CLIENT_SUBSCRIPTION_DUE'||event==='OP_CLIENT_SUBSCRIPTION_DECLINED'){
   if(!operationalUuid(v.__clientCycleId)||!await db.posClientSubscriptionCycle.findFirst({where:{id:v.__clientCycleId,companyId,subscription:{customerId}},select:{id:true}}))return null;
   // Renewal notices concern a company-wide customer benefit, not a new charge at a branch.
   return {unitId:null,unitBound:false};
