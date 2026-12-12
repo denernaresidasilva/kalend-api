@@ -109,7 +109,9 @@ it.each(['PENDING', 'FAILED', 'OVERDUE', 'APPROVED', 'REFUNDED', 'CANCELED'])(
     });
     expect(db.payment.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { companyId: 'company', subscriptionId: 'sub' },
+        where: { companyId: 'company', subscriptionId: 'sub',
+          OR: [{ amendment: null }, { amendment: { kind: 'NEXT_PLAN' } }],
+        },
         select: { status: true },
       }),
     );
