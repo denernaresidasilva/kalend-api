@@ -269,3 +269,25 @@ export async function requireClubRenewal(
     );
   return due.map((s) => s.id);
 }
+
+
+export async function assertBookingClubSettlement(
+  tx: Prisma.TransactionClient,
+  booking: { companyId: string; customerId: string; renewalRequired: boolean; renewalSubscriptionIds: string[] },
+) {
+  if (!booking.renewalRequired) return;
+  const now = new Date();
+  const paid = await tx.posClientSubscription.count({
+    where: {
+      companyId: booking.companyId,
+      customerId: booking.customerId,
+      id: { in: booking.renewalSubscriptionIds },
+      cycles: { some: {
+        status: 'PAID', startsAt: { lte: now }, endsAt: { gt: now },
+        sourceWallet: { status: 'ACTIVE' },
+      } },
+    },
+  });
+  if (!paid || paid !== booking.renewalSubscriptionIds.length)
+    throw new ConflictException('Renove o clube no balcão em uma comanda separada antes do atendimento.');
+}

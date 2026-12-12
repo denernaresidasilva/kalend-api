@@ -6,7 +6,7 @@ import {startResourceUse,finishResourceUse} from '../resources/resource-domain.j
 import { assertCapabilities, type Capability } from '../auth/capabilities.js';
 import{consumeInventory}from'./inventory-domain.js';
 import {creditGiftCard,assertGiftSource,assertGiftSourceRefund,refundGiftCard} from './gift-card-domain.js';
-import { clientBenefits } from './client-subscription-domain.js';
+import { assertBookingClubSettlement, clientBenefits } from './client-subscription-domain.js';
 import { proportionFloor } from './pos-domain.js';
 import { grantPackages,consumePackages,releasePackageUses,suspendRefundedPackages,assertPackageSaleable } from './package-domain.js';
 import { attendanceEvent } from '../bookings/attendance-domain.js';
@@ -135,14 +135,7 @@ export class OperationsService {
       if (bookingRequestId && !booking) throw new ConflictException('Agendamento confirmado não encontrado nesta empresa.');
       if (bookingRequestId) { const same = await tx.posSale.findFirst({ where: { companyId: actor.companyId, bookingRequestId } }); if (same) return this.sale(tx, actor, same.id); }
       if (customerId && !await tx.customerProfile.findFirst({ where: { id: customerId, companyId: actor.companyId } })) throw new NotFoundException('Cliente não encontrado.');
-      if(booking?.renewalRequired){
-        const now=new Date();
-        const paid=await tx.posClientSubscription.count({where:{
-          companyId:actor.companyId,customerId:booking.customerId,id:{in:booking.renewalSubscriptionIds},
-          cycles:{some:{status:'PAID',startsAt:{lte:now},endsAt:{gt:now},sourceWallet:{status:'ACTIVE'}}}
-        }});
-        if(!paid||paid!==booking.renewalSubscriptionIds.length)throw new ConflictException('Renove o clube no balcão em uma comanda separada antes do atendimento.');
-      }
+      if (booking) await assertBookingClubSettlement(tx, booking);
       if(!bookingRequestId)await assertNewUnitOperation(tx,actor,this.entitlements);
       const sale = await tx.posSale.create({ data: { companyId: actor.companyId, ...unitScope(actor), bookingRequestId, customerId: booking?.customerId ?? customerId, idempotencyKey: key, requestHash, openedById: actor.userId } });
       if (booking) await tx.posSaleLine.createMany({ data: booking.items.map(item => ({ companyId: actor.companyId, saleId: sale.id, bookingItemId: item.id, serviceId: item.serviceId, professionalId: item.professionalId, name: item.serviceName, unitPriceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents,clientSubscriptionId:item.clientSubscriptionId, quantity: 1 })) });
@@ -181,7 +174,18 @@ export class OperationsService {
       } else {
         if (action === 'start' && (!line.professional?.active || !await tx.membership.findFirst({ where: { id: line.professional.membershipId, companyId: actor.companyId, isActive: true, role: { in: ['OWNER', 'ADMIN', 'PROFESSIONAL'] } } }))) throw new ConflictException('Profissional indisponível.');
         if (!line.serviceId) throw new BadRequestException('Somente serviços possuem atendimento.');
-        if (action === 'start' && !line.startedAt) {await startResourceUse(tx,actor.companyId,lineId);await tx.posSaleLine.update({ where: { id: lineId }, data: { startedAt: new Date() } });}
+        if (action === 'start' && !line.startedAt) {
+          if (sale.bookingRequestId) {
+            const booking = await tx.bookingRequest.findFirst({
+              where: { id: sale.bookingRequestId, companyId: actor.companyId,
+                ...unitScope(actor), renewalRequired: true },
+              select: { companyId: true, customerId: true, renewalRequired: true, renewalSubscriptionIds: true },
+            });
+            if (booking) await assertBookingClubSettlement(tx, booking);
+          }
+          await startResourceUse(tx, actor.companyId, lineId);
+          await tx.posSaleLine.update({ where: { id: lineId }, data: { startedAt: new Date() } });
+        }
         if (action === 'complete') { if (!line.startedAt) throw new ConflictException('Inicie o atendimento antes de concluir.'); if (!line.completedAt) {await finishResourceUse(tx,actor.companyId,[lineId]);await tx.posSaleLine.update({ where: { id: lineId }, data: { completedAt: new Date() } });} }
       }
       const fresh = await this.sale(tx, actor, sale.id); const pending = fresh.lines.some(l => !l.voidedAt && l.serviceId && !l.completedAt);

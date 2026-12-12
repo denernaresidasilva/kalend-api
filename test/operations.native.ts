@@ -863,11 +863,20 @@ it('client club overdue booking requires explicit agreement then a separate paid
   await bookings.decide(a.id, row.id, 'CONFIRMED');
   const input = { bookingRequestId: row.id, idempotencyKey: randomUUID() };
   await expect(ops.openSale(actor(), input)).rejects.toThrow('Renove o clube');
-  await buyClub(c, def.id);
-  expect((await ops.openSale(actor(), input)).bookingRequestId).toBe(row.id);
+  const { receipt } = await buyClub(c, def.id);
+  const serviceSale = await ops.openSale(actor(), input);
+  expect(serviceSale.bookingRequestId).toBe(row.id);
   const report = await clientSubscriptions.revenue(actor());
   expect(report.monthlyCents).toBe(0);
   expect(report.payments[0]._sum.amountCents).toBe(19800);
+  await ops.refund(actor(), receipt.id, {
+    idempotencyKey: randomUUID(), amountCents: 9900,
+    reason: 'QA estorno da renovação antes do atendimento', confirmed: true,
+  });
+  const lineId = serviceSale.lines[0].id;
+  await expect(ops.lineAction(actor(), lineId, 'start')).rejects.toThrow('Renove o clube');
+  expect((await db.posSaleLine.findUniqueOrThrow({ where: { id: lineId } })).startedAt).toBeNull();
+
 });
 
 it('card cycles fund the next calendar month once and ignore a replay from the prior month', async () => {
