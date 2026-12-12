@@ -7,6 +7,7 @@ import {
   TenantGuard,
   TenantRoles,
   BillingRecovery,
+  canManageCompanyBilling,
 } from '../auth/tenant.guard.js';
 import type { AuthRequest } from '../auth/auth.types.js';
 import { PlansService } from '../plans/plans.service.js';
@@ -187,7 +188,7 @@ export class CommercialStateController {
       companyId,
       true,
     );
-    return this.regularization.get(companyId, membership.role);
+    return this.regularization.get(companyId, membership.role, canManageCompanyBilling(membership));
   }
 }
 @Module({

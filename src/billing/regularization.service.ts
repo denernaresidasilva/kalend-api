@@ -62,7 +62,9 @@ export class RegularizationService {
       pendingCheckout: null,
     };
   }
-  async get(companyId: string, role: MembershipRole = 'OWNER') {
+  async get(companyId: string, role: MembershipRole = 'OWNER',
+    managesBilling = ['OWNER', 'ADMIN'].includes(role),
+  ) {
     assertAdministrativeAccess(await this.prisma.company.findUnique({ where: { id: companyId } }));
     const now = new Date();
     const current = await this.prisma.subscription.findFirst({
@@ -93,7 +95,6 @@ export class RegularizationService {
           : current?.status === 'PAST_DUE'
             ? current.graceEndsAt
             : null;
-    const managesBilling = ['OWNER', 'ADMIN'].includes(role);
     const recovery = managesBilling ? await recoverySubscription(this.prisma, companyId) : null;
     const recoveryGateway = recovery?.environment && recovery.gateway !== 'MANUAL' && recovery.gateway !== 'QA_SIMULATION'
       ? { provider: recovery.gateway, environment: recovery.environment } : null;
@@ -142,6 +143,7 @@ export class RegularizationService {
         paymentStatus: latestPayment?.status ?? null,
       } satisfies CommercialFinancial,
       companyId,
+      billingManagementAllowed: managesBilling,
       accessAllowed: !!current,
       accessStatus: effectiveAccessStatus(current, last, now),
       // Browser timers only request a new authoritative decision; they never grant access.

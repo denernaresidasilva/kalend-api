@@ -25,6 +25,13 @@ export function billingRecoveryAllowed(method: string, path = '') {
         /^\/billing\/subscriptions\/[^/]+\/cancel$/.test(route)))
   );
 }
+export function canManageCompanyBilling(membership: {
+  role: MembershipRole;
+  unitAccessMode: string;
+}) {
+  return membership.role === 'OWNER' ||
+    (membership.role === 'ADMIN' && membership.unitAccessMode === 'ALL');
+}
 const TENANT_ROLES = 'kalend:tenant-roles';
 export const TenantRoles = (...roles: MembershipRole[]) =>
   SetMetadata(TENANT_ROLES, roles);
@@ -46,17 +53,18 @@ export class TenantGuard extends AuthGuard {
         code: 'TENANT_ACCESS_REQUIRED',
         message: 'Selecione uma empresa autorizada.',
       });
+    const billingRoute =
+      this.reflector.getAllAndOverride<boolean>('kalend:billing-recovery', [
+        context.getHandler(), context.getClass(),
+      ]) === true && billingRecoveryAllowed(request.method, request.path);
     const membership = await this.auth.membership(
-      request.auth.user.id,
-      companyId,
-      request.auth.user.isSuperAdmin ||
-        ((this.reflector.getAllAndOverride<boolean>('kalend:billing-recovery', [
-          context.getHandler(),
-          context.getClass(),
-        ]) ??
-          false) &&
-          billingRecoveryAllowed(request.method, request.path)),
+      request.auth.user.id, companyId, request.auth.user.isSuperAdmin || billingRoute,
     );
+    if (billingRoute && !canManageCompanyBilling(membership))
+      throw new ForbiddenException({
+        code: 'COMPANY_BILLING_ACCESS_REQUIRED',
+        message: 'A gestão da assinatura exige acesso a todas as unidades da empresa.',
+      });
     const roles = this.reflector.getAllAndOverride<MembershipRole[]>(
       TENANT_ROLES,
       [context.getHandler(), context.getClass()],
