@@ -542,3 +542,25 @@ it('HTTP signed card cycles verify the provider, decline, retry concurrently and
  expect((await db.posClientSubscription.findFirstOrThrow()).renewalMode).toBe('MANUAL_PDV');
  }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();await app.close()}
 });
+
+it('client club overdue booking requires explicit agreement then a separate paid POS renewal',async()=>{
+ const c=await loyaltyCustomer(),def=await clubDefinition();
+ await buyClub(c,def.id);
+ const past=new Date(Date.now()-1000);
+ await db.posClientSubscription.updateMany({where:{companyId:a.id},data:{nextRenewalAt:past}});
+ await db.posClientSubscriptionCycle.updateMany({where:{companyId:a.id},data:{startsAt:new Date(+past-86400000),endsAt:past}});
+ await clientSubscriptions.reconcile([a.id]);
+ const body={...payload(),customer:{name:c.customer.name,email:c.customer.email,phone:c.customer.phone}};
+ await expect(bookings.request(a.slug,body,0,c.actor.userId)).rejects.toThrow('Mensalidade vencida');
+ const row=await bookings.request(a.slug,{...body,renewAtCounter:true},0,c.actor.userId);
+ expect(row.renewalRequired).toBe(true);
+ expect(row.items[0].priceCents).toBe(5000);
+ await bookings.decide(a.id,row.id,'CONFIRMED');
+ const input={bookingRequestId:row.id,idempotencyKey:randomUUID()};
+ await expect(ops.openSale(actor(),input)).rejects.toThrow('Renove o clube');
+ await buyClub(c,def.id);
+ expect((await ops.openSale(actor(),input)).bookingRequestId).toBe(row.id);
+ const report=await clientSubscriptions.revenue(actor());
+ expect(report.monthlyCents).toBe(0);
+ expect(report.payments[0]._sum.amountCents).toBe(19800);
+});

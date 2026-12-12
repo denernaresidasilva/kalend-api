@@ -10,7 +10,7 @@ import {assertNewUnitOperation} from '../units/unit-domain.js';
 import {resourceLock,resourceIds,resourceCalendar,assertResources,reserveResources} from '../resources/resource-domain.js';
 import {parseAttribution,recordAttribution} from '../campaigns/attribution.js';
 import { createHash } from 'node:crypto';
-import { clientBenefits } from '../operations/client-subscription-domain.js';
+import { clientBenefits, requireClubRenewal } from '../operations/client-subscription-domain.js';
 import { allocateNet, proportionFloor } from '../operations/pos-domain.js';
 import { cancelBookingInTx } from './booking-cancellation.js';
 import { validateWaitlistConversion, completeWaitlistConversion } from './waitlist-conversion.js';
@@ -33,11 +33,13 @@ import { assertNoScheduleBlock, scheduleBlockWindow } from './schedule-blocks.js
 import { integer, object, string, uuid } from '../common/validation.js';
 
 const requestSelect = {
+  renewalRequired:true,
   id: true, status: true, createdAt: true, holdExpiresAt: true,
   customer: { select: { id: true, name: true, email: true, phone: true, userId: true } },
   items: { select: { id: true, serviceName: true, priceCents: true, durationMinutes: true, startsAt: true, endsAt: true, professional: { select: { displayName: true } } }, orderBy: { startsAt: 'asc' as const } },
 } as const;
 const publicRequestSelect = {
+  renewalRequired:true,
   id: true, status: true, createdAt: true, couponDiscountCents: true,
   items: { select: { serviceName: true, priceCents: true, durationMinutes: true, startsAt: true, professional: { select: { displayName: true } } }, orderBy: { startsAt: 'asc' as const } },
 } as const;
@@ -137,7 +139,7 @@ export class BookingsService {
 
   async request(slug: string, input: unknown, retry = 0, authenticatedUserId?: string): Promise<PublicBookingRequest> {
     const company = await this.publicCompany(slug);
-    const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId', 'attribution','unitSlug','couponCode','couponTotalCents']);
+    const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId', 'attribution','unitSlug','couponCode','couponTotalCents','renewAtCounter']);
     const unitId=await this.resolvePublicUnit(company.id,body.unitSlug);
     const idempotencyKey = string(body.idempotencyKey, 'idempotencyKey', 80);
     if (!/^[0-9a-f-]{36}$/i.test(idempotencyKey)) throw new BadRequestException('Chave de solicitação inválida.');
@@ -156,7 +158,7 @@ export class BookingsService {
     if (promotion) integer(body.couponTotalCents, 'couponTotalCents', 0, 800_000_000);
     else if (body.couponTotalCents !== undefined) throw new BadRequestException('Informe o cupom cotado.');
     const attribution=parseAttribution(body.attribution);
-    const requestHash = createHash('sha256').update(JSON.stringify({ ...(unitId?{unitId}:{}),...(attribution?{attribution}:{}), ...(promotion ? { promotion, couponTotalCents: body.couponTotalCents } : {}), name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
+    const requestHash = createHash('sha256').update(JSON.stringify({ ...(unitId?{unitId}:{}),...(attribution?{attribution}:{}), ...(promotion ? { promotion, couponTotalCents: body.couponTotalCents } : {}), ...(body.renewAtCounter===true?{renewAtCounter:true}:{}),name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
     const replaySelect = { ...publicRequestSelect, requestHash: true,unitId:true } as const;
     const replay = (row: Prisma.BookingRequestGetPayload<{ select: typeof replaySelect }>): PublicBookingRequest => {
       if (row.unitId !== unitId || row.requestHash !== requestHash) throw new ConflictException('Chave de solicitação já utilizada com dados diferentes. Envie uma nova solicitação.');
@@ -179,7 +181,8 @@ export class BookingsService {
           await this.entitlements.assertLimit(tx, company.id, 'clients', customerCount);
           customer = await tx.customerProfile.create({ data: { companyId: company.id, name, email, phone } });
         }
-        if(authenticatedUserId&&customer.userId===authenticatedUserId)for(const item of profiles){const benefit=await clientBenefits(tx,company.id,customer.id,item.startsAt);item.subscriptionDiscountCents=proportionFloor(item.priceCents,benefit.discountBps,10000);item.clientSubscriptionId=benefit.discountSubscriptionId;item.priceCents-=item.subscriptionDiscountCents;}
+        const renewalSubscriptionIds=await requireClubRenewal(tx,company.id,customer.id,body.renewAtCounter);const renewalRequired=renewalSubscriptionIds.length>0;
+        if(!renewalRequired&&authenticatedUserId&&customer.userId===authenticatedUserId)for(const item of profiles){const benefit=await clientBenefits(tx,company.id,customer.id,item.startsAt);item.subscriptionDiscountCents=proportionFloor(item.priceCents,benefit.discountBps,10000);item.clientSubscriptionId=benefit.discountSubscriptionId;item.priceCents-=item.subscriptionDiscountCents;}
         await this.assertBookingConflicts(tx, company.id, unitId, customer.id, profiles);
         let appliedCoupon: { couponId: string; couponDiscountCents: number } | undefined;
         if (promotion) {
@@ -195,7 +198,7 @@ export class BookingsService {
         }
         const opportunity=opportunityId?await validateWaitlistConversion(tx,company.id,customer.id,opportunityId,profiles,unitId):null;
         const consentedAt = new Date();
-        const created = await tx.bookingRequest.create({ data: { companyId: company.id,unitId, customerId: customer.id, idempotencyKey, requestHash, ...appliedCoupon, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
+        const created = await tx.bookingRequest.create({ data: { companyId: company.id,unitId, customerId: customer.id, renewalRequired,renewalSubscriptionIds,idempotencyKey, requestHash, ...appliedCoupon, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
         await reserveResources(tx,company.id,created.id);
         await recordAttribution(tx,this.entitlements,company.id,created.id,attribution);
         if(opportunity)await tx.waitlistOpportunity.update({where:{id:opportunity.id},data:{status:'REQUESTED',requestId:created.id}});
@@ -291,7 +294,7 @@ export class BookingsService {
   }
 
   async requestInternal(actor: Operator, input: unknown): Promise<PublicBookingRequest> {
-    const body = object(input, ['idempotencyKey', 'customerId', 'serviceId', 'professionalId', 'startsLocal', 'customerAgreed']);
+    const body = object(input, ['idempotencyKey', 'customerId', 'serviceId', 'professionalId', 'startsLocal', 'customerAgreed','renewAtCounter']);
     const idempotencyKey = uuid(body.idempotencyKey);
     const customerId = uuid(body.customerId);
     const serviceId = uuid(body.serviceId);
@@ -300,7 +303,7 @@ export class BookingsService {
     if (body.customerAgreed !== true) throw new BadRequestException('Confirme que o cliente concordou com o agendamento e foi informado sobre os termos e a privacidade.');
     const { companyId, unitId = null } = actor;
     const requestHash = createHash('sha256').update(JSON.stringify({
-      source: 'STAFF', companyId, unitId, actorId: actor.userId, customerId, serviceId, professionalId, startsLocal,
+      source: 'STAFF', ...(body.renewAtCounter===true?{renewAtCounter:true}:{}),companyId, unitId, actorId: actor.userId, customerId, serviceId, professionalId, startsLocal,
     })).digest('hex');
 
     return withBillingConflictRetry(() => this.prisma.$transaction(async tx => {
@@ -332,7 +335,8 @@ export class BookingsService {
       const startsAt = companyLocalInstant(startsLocal, company.timezone);
       const profiles = await this.prepareScheduledItems(tx, company, unitId, [{ serviceId, professionalId, startsAt }], false);
       const item = profiles[0];
-      if (customer.userId) {
+      const renewalSubscriptionIds=await requireClubRenewal(tx,companyId,customerId,body.renewAtCounter);const renewalRequired=renewalSubscriptionIds.length>0;
+      if (!renewalRequired&&customer.userId) {
         const benefit = await clientBenefits(tx, companyId, customerId, startsAt);
         item.subscriptionDiscountCents = proportionFloor(item.priceCents, benefit.discountBps, 10000);
         item.clientSubscriptionId = benefit.discountSubscriptionId;
@@ -342,7 +346,7 @@ export class BookingsService {
       const now = new Date();
       const booking = await tx.bookingRequest.create({
         data: {
-          companyId, unitId, customerId, idempotencyKey, requestHash, status: 'CONFIRMED',
+          companyId, unitId, customerId, renewalRequired,renewalSubscriptionIds,idempotencyKey, requestHash, status: 'CONFIRMED',
           holdExpiresAt: now, termsAcceptedAt: now, termsVersion: '2026-10-28', privacyVersion: '2026-10-28',
           items: { create: item },
         },

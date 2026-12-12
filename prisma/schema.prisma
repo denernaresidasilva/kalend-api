@@ -360,6 +360,8 @@ model CustomerActivation {
 }
 
 model BookingRequest {
+ renewalRequired Boolean @default(false)
+ renewalSubscriptionIds String[] @default([]) @db.Uuid
  couponId String? @db.Uuid
  coupon PosCoupon? @relation(fields: [couponId, companyId], references: [id, companyId], onDelete: Restrict, map: "BookingRequest_public_coupon_fkey")
  couponDiscountCents Int @default(0)

@@ -398,6 +398,7 @@ export class PackagesService {
           }))
         )
           throw new NotFoundException('Pacote ou cliente não encontrado.');
+        if(definition.kind==='CLUB'&&await tx.posClientSubscription.findFirst({where:{companyId:actor.companyId,customerId,definitionId,renewalMode:'CARD'}}))throw new ConflictException('Cancele a autorização do cartão antes de renovar no PDV.');
         await assertPackageSaleable(tx, actor.companyId, definition.productId);
         const sale = await tx.posSale.create({
           data: {

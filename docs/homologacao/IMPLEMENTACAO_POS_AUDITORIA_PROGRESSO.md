@@ -841,3 +841,9 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - API com adesão e renovação mensal, checkout hospedado, cancelamento confirmado antes da volta ao PDV, conferência de assinatura e leitura da fatura e do pagamento. O cartão fica no provedor. Para substituir o cartão, encerrar a autorização e autorizar outra. A janela de competência admite três dias de diferença e rejeita faturas sem vínculo.
 - Somente sandbox, condicionado a CLUB_SANDBOX_CHECKOUT=true, CLUB_RETURN_URL HTTPS, credenciais de teste validadas e webhook /webhooks/client-services/{companyId} com subscription_preapproval e subscription_authorized_payment. Nenhum segredo ou acesso remoto usado. Falha ambígua na criação mantém reserva até confirmação, sem repetir o POST.
 - Teste HTTP assinado com PostgreSQL e provedor simulado aprovado, inclusive recusa, concorrência e estorno. Push, WhatsApp e e-mail dependem de consentimento e modelos ativos. Relatório separa cartão de teste e PDV. Nenhuma cobrança, entrega ou tokenização externa homologada.
+
+### Agenda e balcão
+
+- API 49aaf6e e Web d91e6d2 em develop. PostgreSQL 16 efêmero aprovou os 285 testes da cobrança e registrou uso concorrente do lock. Web 10efe69 acrescentou aceite da renovação no balcão.
+- Agenda pública e interna bloqueiam mensalidade vencida de clube mensal com histórico pago, salvo aceite explícito. A reserva guarda os clubes exigidos e não antecipa descontos. A abertura da comanda do atendimento verifica período pago de todos eles. A renovação presencial usa comanda independente e exige encerrar previamente a autorização automática.
+- Após a mudança, passaram os 115 casos nativos de operações e agenda, 1.049 unitários da API e 452 testes Web. Lint, typecheck e builds locais sem erros. Sem acesso à VPS.

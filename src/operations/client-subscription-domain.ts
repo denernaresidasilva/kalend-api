@@ -235,3 +235,29 @@ export async function subscriptionBonusRatio(
     source.totalCents,
   );
 }
+
+// New or abandoned checkouts have no paid membership to renew.
+export async function requireClubRenewal(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  customerId: string,
+  accepted: unknown,
+) {
+  const due = await tx.posClientSubscription.findMany({
+    where: {
+      companyId,
+      customerId,
+      fundedCycles: { gt: 0 },
+      status: { not: 'CANCELLED' },
+      nextRenewalAt: { lte: new Date() },
+      definition: { kind: 'CLUB', cycleMonths: 1 },
+    },
+    select: { id: true },
+  });
+  if (!due.length) return [];
+  if (accepted !== true)
+    throw new ConflictException(
+      'Mensalidade vencida. Renove o clube ou confirme o compromisso de renovação no balcão antes do atendimento.',
+    );
+  return due.map((s) => s.id);
+}

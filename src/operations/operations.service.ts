@@ -135,6 +135,14 @@ export class OperationsService {
       if (bookingRequestId && !booking) throw new ConflictException('Agendamento confirmado não encontrado nesta empresa.');
       if (bookingRequestId) { const same = await tx.posSale.findFirst({ where: { companyId: actor.companyId, bookingRequestId } }); if (same) return this.sale(tx, actor, same.id); }
       if (customerId && !await tx.customerProfile.findFirst({ where: { id: customerId, companyId: actor.companyId } })) throw new NotFoundException('Cliente não encontrado.');
+      if(booking?.renewalRequired){
+        const now=new Date();
+        const paid=await tx.posClientSubscription.count({where:{
+          companyId:actor.companyId,customerId:booking.customerId,id:{in:booking.renewalSubscriptionIds},
+          cycles:{some:{status:'PAID',startsAt:{lte:now},endsAt:{gt:now},sourceWallet:{status:'ACTIVE'}}}
+        }});
+        if(!paid||paid!==booking.renewalSubscriptionIds.length)throw new ConflictException('Renove o clube no balcão em uma comanda separada antes do atendimento.');
+      }
       if(!bookingRequestId)await assertNewUnitOperation(tx,actor,this.entitlements);
       const sale = await tx.posSale.create({ data: { companyId: actor.companyId, ...unitScope(actor), bookingRequestId, customerId: booking?.customerId ?? customerId, idempotencyKey: key, requestHash, openedById: actor.userId } });
       if (booking) await tx.posSaleLine.createMany({ data: booking.items.map(item => ({ companyId: actor.companyId, saleId: sale.id, bookingItemId: item.id, serviceId: item.serviceId, professionalId: item.professionalId, name: item.serviceName, unitPriceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents,clientSubscriptionId:item.clientSubscriptionId, quantity: 1 })) });
