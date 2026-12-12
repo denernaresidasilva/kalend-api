@@ -40,9 +40,12 @@ function setup() {
         id: planId,
         isActive: true,
         monthlyPriceCents: 9900,
+        maxProfessionals: null, maxClients: null, maxUnits: null, features: [],
       }),
     },
+    businessUnit: { count: vi.fn().mockResolvedValue(1) },
     membership: {
+      count: vi.fn().mockResolvedValue(0),
       findFirst: vi.fn().mockResolvedValue({
         user: { name: 'Test', email: 'test@example.test' },
       }),
@@ -267,4 +270,24 @@ it('uses the existing SaaS contract price for recovery even when the catalog pla
   expect(provider.createCharge).toHaveBeenCalledWith(
     expect.objectContaining({ amountCents: 7900, subscriptionId: sub.id }), expect.anything(),
   );
+});
+
+
+it('blocks a target plan below current professional and unit usage before provider checkout', async () => {
+  const { db, service, provider } = setup();
+  db.plan.findFirst.mockResolvedValue({
+    id: planId, isActive: true, monthlyPriceCents: 9900,
+    maxProfessionals: 2, maxClients: null, maxUnits: null, features: [],
+  });
+  db.membership.count.mockResolvedValue(3);
+  db.businessUnit.count.mockResolvedValue(2);
+  await expect(service.checkout(companyId, input)).rejects.toMatchObject({
+    response: { code: 'CHECKOUT_PLAN_CAPACITY_EXCEEDED', limits: [
+      { feature: 'professionals', current: 3, limit: 2 },
+      { feature: 'units', current: 2, limit: 1 },
+    ] },
+  });
+  expect(provider.createCharge).not.toHaveBeenCalled();
+  expect(db.payment.create).not.toHaveBeenCalled();
+  expect(db.subscription.create).not.toHaveBeenCalled();
 });

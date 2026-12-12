@@ -16,6 +16,7 @@ import { object, string, uuid, boolean, integer } from '../common/validation.js'
 import { nextPeriod } from '../common/period.js';
 import { GatewayRegistry, gatewayName } from './gateway.provider.js';
 import { GatewaysService } from './gateways.service.js';
+import { assertCheckoutCapacity } from './plan-capacity.js';
 @Injectable()
 export class PaymentsService {
   constructor(
@@ -160,8 +161,11 @@ export class PaymentsService {
             const plan = await tx.plan.findFirst({
               where: { id: planId, isActive: true,
                 ...(legacySubscriptionId ? {} : { isPublic: true }) },
+              include: { features: true },
             });
             if (!plan) throw new NotFoundException('Plano indisponível.');
+            if (!legacySubscriptionId && !recovery)
+              await assertCheckoutCapacity(tx, companyId, plan);
             amountCents = billingInterval === 'YEARLY'
               ? plan.yearlyPriceCents : plan.monthlyPriceCents;
           }
