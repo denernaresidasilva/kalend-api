@@ -445,3 +445,48 @@ it('manually reconciles only the authorized company with current global rights a
  expect(await db.posClientSubscriptionCycle.count({where:{status:'DUE'}})).toBe(1);
  expect(await db.posReceipt.count()).toBe(1);expect(await db.payment.count()).toBe(0);
 });
+
+import {recordSettlement,type Settlement} from '../src/operations/cycle-payment.js';
+it('card cycles isolate merchants and grant once under concurrent retries, rollback and refund',async()=>{
+ const c=await loyaltyCustomer(),def=await clubDefinition(),now=new Date();
+ const sub=await db.posClientSubscription.create({data:{companyId:a.id,customerId:c.customer.id,definitionId:def.id,nextRenewalAt:now}});
+ const cycle=await db.posClientSubscriptionCycle.create({data:{companyId:a.id,subscriptionId:sub.id,startsAt:now,endsAt:new Date(+now+86400000),ordinal:1}});
+ const reference=randomUUID();
+ const settle=(status:Settlement['status'],tenant=a,amountCents=9900,ref=reference)=>db.$transaction(tx=>recordSettlement(tx,actor(tenant),cycle.id,{reference:ref,amountCents,currency:'BRL',status}));
+ await expect(settle('APPROVED',b)).rejects.toThrow();
+ await expect(settle('APPROVED',a,99)).rejects.toThrow();
+ for(const state of ['PENDING','PROCESSING','DECLINED'] as const) await settle(state);
+ expect(await db.posPackageWallet.count()).toBe(0);
+ await expect(db.$transaction(async tx=>{await recordSettlement(tx,actor(),cycle.id,{reference,amountCents:9900,currency:'BRL',status:'APPROVED'});throw Error('rollback')})).rejects.toThrow('rollback');
+ expect(await db.posPackageWallet.count()).toBe(0);
+ await Promise.all(Array.from({length:5},()=>settle('APPROVED')));
+ await expect(settle('APPROVED',a,9900,randomUUID())).rejects.toThrow();
+ expect(await db.posPackageSession.count()).toBe(1);
+ expect(await db.clientCyclePayment.count()).toBe(1);
+ expect(await db.posSale.count()).toBe(0);
+ expect((await packages.wallets(c.actor,true))[0].usable).toBe(true);
+ await settle('REFUNDED');await settle('APPROVED');
+ expect((await packages.wallets(c.actor,true))[0].usable).toBe(false);
+});
+import {Test} from '@nestjs/testing';
+import request from 'supertest';
+import {ClientSubscriptionsController} from '../src/operations/operations.controllers.js';
+import {ClientServiceGatewayService} from '../src/operations/client-service-gateway.service.js';
+import {TenantGuard} from '../src/auth/tenant.guard.js';
+import {ProductAccessGuard} from '../src/billing/product-access.guard.js';
+import {UnitGuard} from '../src/units/unit.guard.js';
+it('HTTP client club history exposes own PDV settlement once and rejects forged approvals',async()=>{
+ const c=await loyaltyCustomer(),def=await clubDefinition();
+ await buyClub(c,def.id);
+ const builder=Test.createTestingModule({controllers:[ClientSubscriptionsController],providers:[{provide:ClientSubscriptionsService,useValue:clientSubscriptions},{provide:ClientServiceGatewayService,useValue:{}}]});
+ for(const guard of [TenantGuard,ProductAccessGuard,UnitGuard])builder.overrideGuard(guard).useValue({canActivate:()=>true});
+ const app=(await builder.compile()).createNestApplication();
+ app.use((req:{tenant:Operator;auth:unknown},_res:unknown,next:()=>void)=>{req.tenant=c.actor;req.auth={user:{id:c.actor.userId}};next()});
+ await app.init();
+ try{
+ const path='/operations/client-subscriptions';
+ const rows=await Promise.all([1,2].map(()=>request(app.getHttpServer()).get(path+'/mine').expect(200)));
+ for(const r of rows)expect(r.body[0].cycles[0].payments).toEqual([expect.objectContaining({status:'APPROVED',channel:'PDV',amountCents:9900})]);
+ await request(app.getHttpServer()).post(path+'/'+rows[0].body[0].id+'/cancel').send({status:'APPROVED'}).expect(400);
+ }finally{await app.close()}
+});

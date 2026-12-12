@@ -319,14 +319,14 @@ export class PackagesService {
           w.expiresAt > now &&
           cycleUsable &&
           periodActive;
-      const sourceNet = Math.max(
+      const sourceNet = !w.sourceSale ? 0 : Math.max(
           0,
           Math.min(
             w.sourceSale.totalCents,
             netReceived(w.sourceSale.payments, w.sourceSale.refunds),
           ),
         ),
-        fundedCents = w.sourceSale.totalCents
+        fundedCents = !w.sourceSale ? (w.status==="ACTIVE"?w.originalCents:0) : w.sourceSale.totalCents
           ? proportionFloor(w.originalCents, sourceNet, w.sourceSale.totalCents)
           : 0,
         consumedValue = w.sessions
@@ -496,7 +496,7 @@ export class PackagesService {
               customerId: sale.customerId ?? '',
               status: 'ACTIVE',
               expiresAt: { gt: new Date() },
-              sourceSale: { status: 'PAID' },
+              OR: [{sourceSale: { status: 'PAID' }},{payment:{status:'APPROVED'}}],
               AND: [
                 {
                   OR: [{ validFrom: null }, { validFrom: { lte: new Date() } }],

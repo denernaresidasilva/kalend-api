@@ -92,24 +92,7 @@ export async function grantPackages(
       })
     )
       continue;
-    const units = definition.services.flatMap((s) =>
-        Array.from({ length: s.sessions }, () => ({
-          serviceId: s.serviceId,
-          weight: s.listPriceCents,
-          eligibleProfessionalIds: s.professionals.map((p) => p.professionalId),
-        })),
-      ),
-      values = weightedCents(
-        definition.kind === 'CLUB'
-          ? Math.min(
-              amount,
-              units.reduce((n, u) => n + u.weight, 0),
-            )
-          : amount,
-        units.map((u) => u.weight),
-      );
-    if ((!units.length && definition.kind !== 'CLUB') || units.length > 100)
-      throw new ConflictException('Definição do pacote sem sessões válidas.');
+    const { units, values } = packageAllocation(definition, amount);
     const cycle =
       definition.kind === 'CLUB'
         ? await prepareClientCycle(tx, actor, definition, sale.customerId)
@@ -209,17 +192,29 @@ export async function consumePackages(
       throw new ConflictException(
         'Sessão de pacote expirada, suspensa ou sem atendimento concluído.',
       );
-    const source = await tx.posSale.findUniqueOrThrow({
-      where: { id: wallet.sourceSaleId },
-      include: { payments: true, refunds: true },
-    });
-    if (
-      source.status !== 'PAID' ||
-      netReceived(source.payments, source.refunds) !== source.totalCents
+    if (wallet.sourceSaleId) {
+      const source = await tx.posSale.findUniqueOrThrow({
+        where: { id: wallet.sourceSaleId },
+        include: { payments: true, refunds: true },
+      });
+      if (
+        source.status !== 'PAID' ||
+        netReceived(source.payments, source.refunds) !== source.totalCents
+      )
+        throw new ConflictException(
+          'O pagamento de origem do pacote não está válido.',
+        );
+    } else if (
+      !wallet.paymentId ||
+      !(await tx.clientCyclePayment.findFirst({
+        where: {
+          companyId: actor.companyId,
+          id: wallet.paymentId,
+          status: 'APPROVED',
+        },
+      }))
     )
-      throw new ConflictException(
-        'O pagamento de origem do pacote não está válido.',
-      );
+      throw new ConflictException('Pagamento não aprovado.');
     await tx.posPackageUse.update({
       where: { id: use.id },
       data: { status: 'CONSUMED', consumedAt: new Date() },
@@ -301,11 +296,27 @@ export async function suspendRefundedPackages(
   sourceSale: Sale,
   refundId: string,
 ) {
-  const professionalIds = new Set<string>();
   const wallets = await tx.posPackageWallet.findMany({
     where: { companyId: actor.companyId, sourceSaleId: sourceSale.id },
   });
+  return suspendWallets(tx, actor, wallets, refundId);
+}
+export async function suspendWallets(
+  tx: Prisma.TransactionClient,
+  actor: Operator,
+  wallets: { id: string }[],
+  refundId: string,
+) {
+  const professionalIds = new Set<string>();
   for (const wallet of wallets) {
+    await tx.clientCyclePayment.updateMany({
+      where: {
+        companyId: actor.companyId,
+        channel: 'PDV',
+        cycle: { sourceWalletId: wallet.id },
+      },
+      data: { status: 'REFUND_REVIEW' },
+    });
     await tx.posClientSubscriptionCycle.updateMany({
       where: { companyId: actor.companyId, sourceWalletId: wallet.id },
       data: { status: 'REFUND_REVIEW' },
@@ -357,4 +368,37 @@ export async function suspendRefundedPackages(
     }
   }
   return [...professionalIds];
+}
+
+export function packageAllocation(
+  definition: {
+    kind: string;
+    services: {
+      sessions: number;
+      serviceId: string;
+      listPriceCents: number;
+      professionals: { professionalId: string }[];
+    }[];
+  },
+  amount: number,
+) {
+  const units = definition.services.flatMap((s) =>
+      Array.from({ length: s.sessions }, () => ({
+        serviceId: s.serviceId,
+        weight: s.listPriceCents,
+        eligibleProfessionalIds: s.professionals.map((p) => p.professionalId),
+      })),
+    ),
+    values = weightedCents(
+      definition.kind === 'CLUB'
+        ? Math.min(
+            amount,
+            units.reduce((n, u) => n + u.weight, 0),
+          )
+        : amount,
+      units.map((u) => u.weight),
+    );
+  if ((!units.length && definition.kind !== 'CLUB') || units.length > 100)
+    throw new ConflictException('Definição do pacote sem sessões válidas.');
+  return { units, values };
 }

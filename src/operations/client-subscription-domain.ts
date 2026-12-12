@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { localMinuteToUtc } from '../bookings/booking-domain.js';
 import type { Prisma } from '@prisma/client';
 import type { Operator } from './operations.service.js';
@@ -75,8 +76,14 @@ export async function fundClientCycle(
   actor: Operator,
   prepared: Awaited<ReturnType<typeof prepareClientCycle>>,
   walletId: string,
+  external = false,
 ) {
   const { subscription, startsAt, endsAt, ordinal } = prepared;
+  if (
+    subscription.companyId !== actor.companyId ||
+    (!external && subscription.renewalMode !== 'MANUAL_PDV')
+  )
+    throw new ConflictException('Ciclo reservado para renovação automática.');
   const cycle = await tx.posClientSubscriptionCycle.upsert({
     where: {
       subscriptionId_ordinal: { subscriptionId: subscription.id, ordinal },
@@ -99,6 +106,27 @@ export async function fundClientCycle(
       paidAt: new Date(),
     },
   });
+  if (!external) {
+    const wallet = await tx.posPackageWallet.findFirstOrThrow({
+      where: {
+        id: walletId,
+        companyId: actor.companyId,
+        customerId: subscription.customerId,
+        definitionId: subscription.definitionId,
+      },
+    });
+    await tx.clientCyclePayment.create({
+      data: {
+        companyId: actor.companyId,
+        cycleId: cycle.id,
+        channel: 'PDV',
+        reference: wallet.sourceLineId!,
+        amountCents: wallet.originalCents,
+        status: 'APPROVED',
+        paidAt: cycle.paidAt,
+      },
+    });
+  }
   const keepSuspended =
     subscription.status === 'SUSPENDED' &&
     subscription.suspensionReason === 'MANUAL';
@@ -117,10 +145,11 @@ export async function fundClientCycle(
       companyId: actor.companyId,
       subscriptionId: subscription.id,
       sourceKey: 'FUND:' + walletId,
-      type: 'MANUAL_RENEWAL_PAID',
+      type: external ? 'CARD_RENEWAL_PAID' : 'MANUAL_RENEWAL_PAID',
       actorId: actor.userId,
-      reason:
-        'Ciclo liberado por comanda paga e finalizada. Sem cobrança externa automática.',
+      reason: external
+        ? 'Pagamento confirmado pelo gateway.'
+        : 'Ciclo liberado por comanda paga e finalizada. Sem cobrança externa automática.',
     },
   });
   return cycle;
@@ -145,7 +174,13 @@ export async function clientBenefits(
       startsAt: { lte: at },
       endsAt: { gt: at },
       subscription: { customerId, status: { in: ['ACTIVE', 'CANCELLED'] } },
-      sourceWallet: { status: 'ACTIVE', sourceSale: { status: 'PAID' } },
+      sourceWallet: {
+        status: 'ACTIVE',
+        OR: [
+          { sourceSale: { status: 'PAID' } },
+          { payment: { status: 'APPROVED' } },
+        ],
+      },
     },
     include: { subscription: { include: { definition: true } } },
     take: 500,
@@ -188,6 +223,8 @@ export async function subscriptionBonusRatio(
     },
   });
   const source = cycle?.sourceWallet?.sourceSale;
+  if (cycle?.sourceWallet?.paymentId)
+    return cycle.status === 'PAID' ? points : 0;
   if (!source || !source.totalCents) return 0;
   return proportionFloor(
     points,

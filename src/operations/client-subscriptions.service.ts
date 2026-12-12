@@ -53,6 +53,7 @@ export class ClientSubscriptionsService {
             endsAt: true,
             status: true,
             paidAt: true,
+            payments:{select:{channel:true,status:true,amountCents:true,currency:true,paidAt:true,createdAt:true},orderBy:{createdAt:'desc'}},
             sourceWalletId: true,
           },
           orderBy: { ordinal: 'desc' },
@@ -119,7 +120,7 @@ export class ClientSubscriptionsService {
               endsAt: { gt: new Date() },
               sourceWallet: {
                 status: 'ACTIVE',
-                sourceSale: { status: 'PAID' },
+                OR: [{sourceSale: { status: 'PAID' }},{payment:{status:'APPROVED'}}],
               },
             },
           }))

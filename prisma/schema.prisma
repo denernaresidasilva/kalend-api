@@ -1722,10 +1722,13 @@ model PosPackageWallet {
  customer CustomerProfile @relation(fields:[customerId,companyId],references:[id,companyId],onDelete:Restrict)
  definitionId String @db.Uuid
  definition PosPackageDefinition @relation(fields:[definitionId,companyId],references:[id,companyId],onDelete:Restrict)
- sourceLineId String @db.Uuid
- sourceLine PosSaleLine @relation(fields:[sourceLineId,companyId],references:[id,companyId],onDelete:Restrict)
- sourceSaleId String @db.Uuid
- sourceSale PosSale @relation(fields:[sourceSaleId,companyId],references:[id,companyId],onDelete:Restrict)
+ sourceLineId String? @db.Uuid
+ sourceLine PosSaleLine? @relation(fields:[sourceLineId,companyId],references:[id,companyId],onDelete:Restrict)
+ sourceSaleId String? @db.Uuid
+ sourceSale PosSale? @relation(fields:[sourceSaleId,companyId],references:[id,companyId],onDelete:Restrict)
+ paymentId String? @db.Uuid
+ payment ClientCyclePayment? @relation(fields:[paymentId,companyId],references:[id,companyId],onDelete:Restrict)
+ @@unique([paymentId,companyId])
  originalCents Int
  status String @default("ACTIVE")
  expiresAt DateTime
@@ -1812,7 +1815,26 @@ model PosClientSubscription {
  @@unique([companyId,customerId,definitionId])
  @@index([companyId,status,nextRenewalAt])
 }
+model ClientCyclePayment {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ cycleId String @db.Uuid
+ cycle PosClientSubscriptionCycle @relation(fields:[cycleId,companyId],references:[id,companyId],onDelete:Restrict)
+ wallet PosPackageWallet?
+ channel String
+ reference String
+ amountCents Int
+ currency String @default("BRL")
+ status String @default("PENDING")
+ paidAt DateTime?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@unique([id,companyId])
+ @@unique([channel,reference])
+ @@index([companyId,cycleId])
+}
 model PosClientSubscriptionCycle {
+ payments ClientCyclePayment[]
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  subscriptionId String @db.Uuid

@@ -16,7 +16,7 @@ export function fundedUseValue(
       wallet: {
         status: string;
         expiresAt: Date;
-        sourceSale: {
+        sourceSale: null | {
           totalCents: number;
           payments: Array<{ amountCents: number }>;
           refunds: Array<{ amountCents: number }>;
@@ -28,17 +28,23 @@ export function fundedUseValue(
 ) {
   const wallet = u.session.wallet,
     source = wallet.sourceSale,
-    settled = Math.min(
-      source.totalCents,
-      Math.max(0, netReceived(source.payments, source.refunds)),
-    );
+    settled = !source
+      ? 0
+      : Math.min(
+          source.totalCents,
+          Math.max(0, netReceived(source.payments, source.refunds)),
+        );
   return u.status === 'REVERSED' ||
     (u.status === 'RESERVED' &&
       (wallet.status !== 'ACTIVE' || wallet.expiresAt <= now))
     ? 0
-    : source.totalCents
-      ? proportionFloor(u.allocatedCents, settled, source.totalCents)
-      : 0;
+    : !source
+      ? wallet.status === 'ACTIVE'
+        ? u.allocatedCents
+        : 0
+      : source.totalCents
+        ? proportionFloor(u.allocatedCents, settled, source.totalCents)
+        : 0;
 }
 export async function packageFunding(
   tx: Pick<Prisma.TransactionClient, 'posPackageUse'>,

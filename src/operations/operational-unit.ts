@@ -26,16 +26,16 @@ export async function operationalBinding(db:OperationalUnitDb,event:string,compa
   unitId=(await db.bookingConfirmationInvitation.findFirst({where:{id:v.__confirmationInvitationId,companyId,confirmation:{request:{customerId}}},select:{confirmation:{select:{request:{select:{unitId:true}}}}}}))?.confirmation.request.unitId;
  }else if(event==='OP_GIFT_CARD_READY'){
   if(!operationalUuid(v.__giftCardId))return null;
-  unitId=(await db.posGiftCard.findFirst({where:{id:v.__giftCardId,companyId,recipientId:customerId},select:{sourceSale:{select:{unitId:true}}}}))?.sourceSale.unitId;
+  unitId=(await db.posGiftCard.findFirst({where:{id:v.__giftCardId,companyId,recipientId:customerId},select:{sourceSale:{select:{unitId:true}}}}))?.sourceSale?.unitId;
  }else if(event==='OP_PACKAGE_CREDITED'){
   if(!operationalUuid(v.__walletId))return null;
-  unitId=(await db.posPackageWallet.findFirst({where:{id:v.__walletId,companyId,customerId},select:{sourceSale:{select:{unitId:true}}}}))?.sourceSale.unitId;
+  unitId=(await db.posPackageWallet.findFirst({where:{id:v.__walletId,companyId,customerId},select:{sourceSale:{select:{unitId:true}}}}))?.sourceSale?.unitId;
  }else if(event==='OP_PACKAGE_USED'||event==='OP_PACKAGE_RESTORED'){
   if(!operationalUuid(v.__packageUseId))return null;
   unitId=(await db.posPackageUse.findFirst({where:{id:v.__packageUseId,companyId,session:{wallet:{customerId}}},select:{line:{select:{sale:{select:{unitId:true}}}}}}))?.line.sale.unitId;
  }else if(event==='OP_CLIENT_SUBSCRIPTION_PAID'){
   if(!operationalUuid(v.__clientCycleId))return null;
-  unitId=(await db.posClientSubscriptionCycle.findFirst({where:{id:v.__clientCycleId,companyId,subscription:{customerId}},select:{sourceWallet:{select:{sourceSale:{select:{unitId:true}}}}}}))?.sourceWallet?.sourceSale.unitId;
+  unitId=(await db.posClientSubscriptionCycle.findFirst({where:{id:v.__clientCycleId,companyId,subscription:{customerId}},select:{sourceWallet:{select:{sourceSale:{select:{unitId:true}}}}}}))?.sourceWallet?.sourceSale?.unitId;
  }else return null; // No customer source is invented for an unimplemented staff-only event.
  if(unitId===undefined)return null;
  const unit=await db.businessUnit.findFirst({where:{companyId,archivedAt:null,activatedAt:{not:null},...(unitId?{id:unitId}:{isDefault:true}),...(event==='OP_WAITLIST_AVAILABLE'?{active:true}:{})},select:{slug:true,company:{select:{slug:true}}}});
