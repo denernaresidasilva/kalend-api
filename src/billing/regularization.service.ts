@@ -94,6 +94,9 @@ export class RegularizationService {
             ? current.graceEndsAt
             : null;
     const managesBilling = ['OWNER', 'ADMIN'].includes(role);
+    const recovery = managesBilling ? await recoverySubscription(this.prisma, companyId) : null;
+    const recoveryGateway = recovery?.environment && recovery.gateway !== 'MANUAL' && recovery.gateway !== 'QA_SIMULATION'
+      ? { provider: recovery.gateway, environment: recovery.environment } : null;
     const latestPayment = last
       ? await this.prisma.payment.findFirst({
           where: { companyId, subscriptionId: last.id },
@@ -154,7 +157,13 @@ export class RegularizationService {
           ? 'TRIAL_EXPIRED'
           : 'PAYMENT_REQUIRED',
       trialExpired,
-      recoverySubscriptionId: (await recoverySubscription(this.prisma, companyId))?.id ?? null,
+      recoverySubscriptionId: recovery?.id ?? null,
+      recoveryQuote: recovery && recoveryGateway && recovery.expectedAmountCents !== null
+        ? { ...recoveryGateway, planId: recovery.planId,
+            planName: last?.id === recovery.id ? last.plan.name : null,
+            billingInterval: recovery.billingInterval,
+            amountCents: recovery.expectedAmountCents }
+        : null,
       subscription: last
         ? {
             id: last.id,

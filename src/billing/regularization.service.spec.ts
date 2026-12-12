@@ -144,3 +144,22 @@ it.each(['USER', 'SUPER_ADMIN'] as const)(
     expect(db.subscription.findFirst).not.toHaveBeenCalled();
   },
 );
+
+
+it('offers the exact recovery terms only to billing managers', async () => {
+  const { db, service } = setup('SUSPENDED');
+  const subscription = {
+    id: 'sub', status: 'SUSPENDED', planId: 'contract-plan', plan: { name: 'Original' },
+    expectedAmountCents: 7900, gateway: 'STRIPE', environment: 'SANDBOX',
+    billingInterval: 'MONTHLY',
+  };
+  db.subscription.findFirst.mockReset()
+    .mockResolvedValueOnce(null).mockResolvedValueOnce(subscription)
+    .mockResolvedValueOnce(null).mockResolvedValueOnce(subscription);
+  expect((await service.get('company', 'OWNER')).recoveryQuote).toEqual({
+    planId: 'contract-plan', planName: 'Original', provider: 'STRIPE',
+    environment: 'SANDBOX', billingInterval: 'MONTHLY', amountCents: 7900,
+  });
+  db.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(subscription);
+  expect((await service.get('company', 'PROFESSIONAL')).recoveryQuote).toBeNull();
+});

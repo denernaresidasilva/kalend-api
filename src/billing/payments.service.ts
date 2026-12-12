@@ -12,7 +12,7 @@ import { recoverySubscription, assertRecoveryTerms } from './recovery-policy.js'
 import { createHash } from 'node:crypto';
 import type { Payment } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { object, string, uuid, boolean } from '../common/validation.js';
+import { object, string, uuid, boolean, integer } from '../common/validation.js';
 import { nextPeriod } from '../common/period.js';
 import { GatewayRegistry, gatewayName } from './gateway.provider.js';
 import { GatewaysService } from './gateways.service.js';
@@ -96,6 +96,7 @@ export class PaymentsService {
       'idempotencyKey',
       'recurring',
       'taxId',
+      'expectedAmountCents',
     ]);
     const planId = uuid(d.planId),
       gateway = gatewayName(string(d.gateway, 'gateway'));
@@ -104,6 +105,9 @@ export class PaymentsService {
     const billingInterval = d.billingInterval as 'MONTHLY' | 'YEARLY';
     boolean(d.recurring, 'recurring');
     const recurring = d.recurring === true;
+    if (d.expectedAmountCents !== undefined)
+      integer(d.expectedAmountCents, 'expectedAmountCents', 1);
+    const quotedAmount = d.expectedAmountCents;
     const rawKey = string(d.idempotencyKey, 'idempotencyKey', 128);
     const idempotencyKey = createHash('sha256')
       .update(`${companyId}:${rawKey}`)
@@ -145,26 +149,26 @@ export class PaymentsService {
             where: { idempotencyKey },
           });
           if (existing) return existing;
-          const plan = await tx.plan.findFirst({
-            where: {
-              id: planId,
-              isActive: true,
-              ...(legacySubscriptionId ? {} : { isPublic: true }),
-            },
-          });
-          if (!plan) throw new NotFoundException('Plano indisponível.');
-          const amountCents =
-            billingInterval === 'YEARLY'
-              ? plan.yearlyPriceCents
-              : plan.monthlyPriceCents;
-          if (amountCents == null || amountCents <= 0)
-            throw new BadRequestException('Preço não configurado.');
           assertAdministrativeAccess(await tx.company.findUnique({ where: { id: companyId } }));
           const recovery = await recoverySubscription(tx, companyId);
           if (recovery) {
             assertRecoveryTerms(recovery, { planId, billingInterval, gateway, environment: context.environment });
             if (recurring) throw new ConflictException('RECOVERY_REQUIRES_ONE_OFF_PAYMENT');
           }
+          let amountCents = recovery?.expectedAmountCents;
+          if (amountCents == null) {
+            const plan = await tx.plan.findFirst({
+              where: { id: planId, isActive: true,
+                ...(legacySubscriptionId ? {} : { isPublic: true }) },
+            });
+            if (!plan) throw new NotFoundException('Plano indisponível.');
+            amountCents = billingInterval === 'YEARLY'
+              ? plan.yearlyPriceCents : plan.monthlyPriceCents;
+          }
+          if (amountCents == null || amountCents <= 0)
+            throw new BadRequestException('Preço não configurado.');
+          if (quotedAmount !== undefined && quotedAmount !== amountCents)
+            throw new ConflictException('CHECKOUT_PRICE_CHANGED');
           const targetSubscriptionId = legacySubscriptionId ?? recovery?.id;
           if (legacySubscriptionId && recovery && legacySubscriptionId !== recovery.id) throw new ConflictException('RECOVERY_SUBSCRIPTION_MISMATCH');
           const pending = await tx.payment.findFirst({
@@ -247,6 +251,8 @@ export class PaymentsService {
       (legacySubscriptionId && payment.subscriptionId !== legacySubscriptionId)
     )
       throw new ConflictException('IDEMPOTENCY_SCOPE_MISMATCH');
+    if (quotedAmount !== undefined && quotedAmount !== payment.amountCents)
+      throw new ConflictException('CHECKOUT_PRICE_CHANGED');
     if (payment.creationState === 'CREATED') return this.view(payment);
     assertAdministrativeAccess(await this.prisma.company.findUnique({ where: { id: companyId } }));
     const owner = await this.prisma.membership.findFirst({

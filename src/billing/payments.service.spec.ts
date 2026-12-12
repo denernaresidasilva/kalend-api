@@ -245,3 +245,26 @@ describe('internal checkout', () => {
     ).rejects.toThrow('Cobrança não encontrada.');
   });
 });
+
+
+it('uses the existing SaaS contract price for recovery even when the catalog plan is retired', async () => {
+  const { db, service, provider, sub, payment } = setup();
+  Object.assign(sub, {
+    status: 'SUSPENDED', gateway: 'STRIPE', environment: 'SANDBOX',
+    billingInterval: 'MONTHLY', expectedAmountCents: 7900,
+  });
+  db.plan.findFirst.mockResolvedValue(null);
+  db.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValue(sub);
+  await expect(service.checkout(companyId, { ...input, expectedAmountCents: 9900 }))
+    .rejects.toThrow('CHECKOUT_PRICE_CHANGED');
+  expect(provider.createCharge).not.toHaveBeenCalled();
+  expect(db.payment.create).not.toHaveBeenCalled();
+  db.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValue(sub);
+  await service.checkout(companyId, { ...input, expectedAmountCents: 7900 });
+  expect(db.plan.findFirst).not.toHaveBeenCalled();
+  expect(db.subscription.create).not.toHaveBeenCalled();
+  expect(payment()).toMatchObject({ subscriptionId: sub.id, amountCents: 7900, recurring: false });
+  expect(provider.createCharge).toHaveBeenCalledWith(
+    expect.objectContaining({ amountCents: 7900, subscriptionId: sub.id }), expect.anything(),
+  );
+});
