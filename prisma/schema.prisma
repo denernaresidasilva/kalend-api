@@ -1833,6 +1833,7 @@ model PosClientSubscription {
  @@index([companyId,status,nextRenewalAt])
 }
 model ClientCyclePayment {
+ refundedCents Int @default(0)
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  cycleId String @db.Uuid

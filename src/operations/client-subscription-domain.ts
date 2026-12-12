@@ -218,13 +218,21 @@ export async function subscriptionBonusRatio(
     where: { id: cycleId, companyId },
     include: {
       sourceWallet: {
-        include: { sourceSale: { include: { payments: true, refunds: true } } },
+        include: {
+          payment: true,
+          sourceSale: { include: { payments: true, refunds: true } },
+        },
       },
     },
   });
   const source = cycle?.sourceWallet?.sourceSale;
-  if (cycle?.sourceWallet?.paymentId)
-    return cycle.status === 'PAID' ? points : 0;
+  const card = cycle?.sourceWallet?.payment;
+  if (card)
+    return proportionFloor(
+      points,
+      card.amountCents - card.refundedCents,
+      card.amountCents,
+    );
   if (!source || !source.totalCents) return 0;
   return proportionFloor(
     points,

@@ -16,6 +16,7 @@ export function fundedUseValue(
       wallet: {
         status: string;
         expiresAt: Date;
+        payment?: { amountCents: number; refundedCents: number } | null;
         sourceSale: null | {
           totalCents: number;
           payments: Array<{ amountCents: number }>;
@@ -39,8 +40,12 @@ export function fundedUseValue(
       (wallet.status !== 'ACTIVE' || wallet.expiresAt <= now))
     ? 0
     : !source
-      ? wallet.status === 'ACTIVE'
-        ? u.allocatedCents
+      ? wallet.payment
+        ? proportionFloor(
+            u.allocatedCents,
+            wallet.payment.amountCents - wallet.payment.refundedCents,
+            wallet.payment.amountCents,
+          )
         : 0
       : source.totalCents
         ? proportionFloor(u.allocatedCents, settled, source.totalCents)
@@ -58,6 +63,7 @@ export async function packageFunding(
         include: {
           wallet: {
             include: {
+              payment: { select: { amountCents: true, refundedCents: true } },
               sourceSale: { include: { payments: true, refunds: true } },
             },
           },

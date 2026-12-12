@@ -6,6 +6,7 @@ import { packageAllocation, suspendWallets } from './package-domain.js';
 
 export type Settlement = {
   reference: string;
+  refundedCents?: number;
   amountCents: number;
   currency: string;
   status:
@@ -68,7 +69,22 @@ export async function recordSettlement(
       (previous.companyId !== companyId || previous.cycleId !== cycleId))
   )
     throw new ConflictException('Pagamento incompatível com o ciclo.');
-  if (previous && !mayTransition(previous.status, e.status)) return previous;
+  const refundedCents =
+    e.status === 'REFUNDED' ? e.amountCents : (e.refundedCents ?? 0);
+  if (
+    !Number.isInteger(refundedCents) ||
+    refundedCents < 0 ||
+    refundedCents > e.amountCents ||
+    (e.status === 'REFUND_REVIEW' &&
+      (!refundedCents || refundedCents === e.amountCents))
+  )
+    throw new ConflictException('Estorno divergente.');
+  const increased =
+    previous?.status === 'REFUND_REVIEW' &&
+    e.status === 'REFUND_REVIEW' &&
+    refundedCents > previous.refundedCents;
+  if (previous && !increased && !mayTransition(previous.status, e.status))
+    return previous;
   const refund = e.status === 'REFUNDED' || e.status === 'REFUND_REVIEW';
   if (refund && !previous?.paidAt)
     throw new ConflictException('Estorno sem liquidação original.');
@@ -83,6 +99,7 @@ export async function recordSettlement(
     throw new ConflictException('Ciclo indisponível.');
   const data = {
     status: e.status,
+    refundedCents,
     paidAt: previous?.paidAt ?? (e.status === 'APPROVED' ? new Date() : null),
   };
   const payment = previous
@@ -102,16 +119,19 @@ export async function recordSettlement(
       companyId,
       subscriptionId: sub.id,
       actorId: actor.userId,
-      sourceKey: 'PAYMENT:' + payment.id + ':' + e.status,
+      sourceKey: 'PAYMENT:' + payment.id + ':' + e.status + ':' + refundedCents,
       type: 'PAYMENT_' + e.status,
-      reason: 'Mercado Pago · ' + e.status,
+      reason:
+        'Mercado Pago · ' +
+        e.status +
+        (refund ? ' · estorno acumulado em centavos ' + refundedCents : ''),
     },
   });
-  if (refund && previous?.status === 'APPROVED') {
+  if (refund && previous?.paidAt) {
     const wallet = await tx.posPackageWallet.findFirstOrThrow({
       where: { companyId, paymentId: payment.id, id: cycle.sourceWalletId! },
     });
-    await suspendWallets(tx, actor, [wallet], payment.id);
+    await suspendWallets(tx, actor, [wallet], payment.id + ':' + refundedCents);
   }
   if (e.status !== 'APPROVED') return payment;
   const { units, values } = packageAllocation(definition, e.amountCents);

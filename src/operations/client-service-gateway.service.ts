@@ -64,9 +64,14 @@ export class ClientServiceGatewayService {
       webhookSecretConfigured: !!row?.webhookSecretEncrypted,
       status: row?.status ?? 'NOT_CONFIGURED',
       lastValidatedAt: row?.lastValidatedAt ?? null,
-      recurringEnabled: false,
+      recurringEnabled: Boolean(
+        row?.environment === 'SANDBOX' &&
+        row.lastValidatedAt &&
+        process.env.CLUB_RETURN_URL &&
+        process.env.CLUB_SANDBOX_CHECKOUT === 'true',
+      ),
       limitation:
-        'A cobrança recorrente de serviços ainda não está habilitada. Esta configuração não altera o gateway global de faturamento SaaS.',
+        'Recorrência limitada ao sandbox. Esta configuração não altera o gateway global de faturamento SaaS.',
     };
   }
 

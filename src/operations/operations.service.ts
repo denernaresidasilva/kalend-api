@@ -219,6 +219,10 @@ export class OperationsService {
       if (old) { await this.sale(tx,actor,old.saleId); if (old.saleId !== id || old.amountCents !== body.amountCents || old.method !== body.method || old.reference !== reference) throw new ConflictException('Chave de recebimento já utilizada.'); return old; }
       const sale = await this.sale(tx, actor, id); if (terminalSale(sale.status)) throw new ConflictException('Comanda encerrada.');
       if (!sale.lines.some(l => !l.voidedAt) || netReceived(sale.payments, sale.refunds) + (body.amountCents as number) > sale.totalCents) throw new ConflictException('Recebimento maior que o saldo da comanda.');
+      if(sale.customerId&&await tx.posClientSubscription.findFirst({where:{
+        companyId:actor.companyId,customerId:sale.customerId,renewalMode:'CARD',
+        definition:{productId:{in:sale.lines.flatMap(line=>line.productId&&!line.voidedAt?[line.productId]:[])}}
+      },select:{id:true}}))throw new ConflictException('Cancele a cobrança automática deste clube antes de receber no PDV.');
       if(sale.issuedGiftCard)assertGiftSource(sale,sale.issuedGiftCard.faceCents);
       const cash = await this.openCash(tx, actor);
       const receipt = await tx.posReceipt.create({ data: { companyId: actor.companyId, saleId: id, cashSessionId: cash.id, idempotencyKey: key, amountCents: body.amountCents as number, method: body.method as PosPaymentMethod, reference, recordedById: actor.userId } });

@@ -140,6 +140,7 @@ export class ClientSubscriptionsController {
   @Get('offers') @TenantRoles('CLIENT') offers(@Req() r:AuthRequest){return this.recurring.offers(operator(r))}
   @Post('offers/:id/checkout') @TenantRoles('CLIENT') enroll(@Req() r:AuthRequest,@Param('id',new ParseUUIDPipe()) id:string,@Body() input:unknown){return this.recurring.checkout(operator(r),id,input,true)}
   @Post(':id/checkout') @TenantRoles('CLIENT') checkout(@Req() r:AuthRequest,@Param('id',new ParseUUIDPipe()) id:string,@Body() input:unknown){return this.recurring.checkout(operator(r),id,input)}
+  @Post(':id/sync-card') @TenantRoles('CLIENT','OWNER','ADMIN') syncCard(@Req() r:AuthRequest,@Param('id',new ParseUUIDPipe()) id:string){return this.recurring.sync(operator(r),id)}
   @Post(':id/stop-card') @TenantRoles('CLIENT','OWNER','ADMIN') stopCard(@Req() r:AuthRequest,@Param('id',new ParseUUIDPipe()) id:string){return this.recurring.stop(operator(r),id)}
   @Get('gateway') @TenantRoles('OWNER', 'ADMIN') gateway(@Req() r: AuthRequest) {
     return this.serviceGateway.get(operator(r));

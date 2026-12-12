@@ -65,6 +65,7 @@ export class ClientSubscriptionsService {
                 channel: true,
                 status: true,
                 amountCents: true,
+                refundedCents: true,
                 currency: true,
                 paidAt: true,
                 createdAt: true,
@@ -201,7 +202,7 @@ export class ClientSubscriptionsService {
       this.db.clientCyclePayment.groupBy({
         by: ['channel', 'status'],
         where: { companyId, createdAt: { gte: since, lte: now } },
-        _sum: { amountCents: true },
+        _sum: { amountCents: true, refundedCents: true },
         _count: { _all: true },
       }),
       this.db.clubAgreement.aggregate({

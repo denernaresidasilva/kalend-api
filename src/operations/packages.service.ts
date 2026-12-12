@@ -226,6 +226,7 @@ export class PackagesService {
         where: { id, companyId: actor.companyId },
       });
       if (!row) throw new NotFoundException();
+      if(row.kind==='CLUB'&&await tx.posClientSubscription.findFirst({where:{companyId:actor.companyId,definitionId:id,renewalMode:'CARD'}}))throw new ConflictException('Encerre os contratos de cobrança automática antes de desativar o clube.');
       await tx.posProduct.update({
         where: { id: row.productId },
         data: { active: false },
@@ -271,6 +272,7 @@ export class PackagesService {
             subscription: { select: { status: true, suspensionReason: true } },
           },
         },
+        payment:{select:{refundedCents:true}},
         sourceSale: {
           select: {
             totalCents: true,
@@ -326,7 +328,7 @@ export class PackagesService {
             netReceived(w.sourceSale.payments, w.sourceSale.refunds),
           ),
         ),
-        fundedCents = !w.sourceSale ? (w.status==="ACTIVE"?w.originalCents:0) : w.sourceSale.totalCents
+        fundedCents = !w.sourceSale ? (w.payment?w.originalCents-w.payment.refundedCents:0) : w.sourceSale.totalCents
           ? proportionFloor(w.originalCents, sourceNet, w.sourceSale.totalCents)
           : 0,
         consumedValue = w.sessions

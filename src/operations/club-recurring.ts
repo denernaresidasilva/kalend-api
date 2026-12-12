@@ -158,6 +158,18 @@ export class ClubRecurring {
         body.amountCents !== d.product.priceCents
       )
         throw new ConflictException('Oferta indisponível ou preço alterado.');
+      if (
+        await tx.posSale.findFirst({
+          where: {
+            companyId,
+            customerId: sub.customerId,
+            status: { in: ['OPEN', 'IN_PROGRESS', 'AWAITING_PAYMENT'] },
+            lines: { some: { voidedAt: null, productId: d.productId } },
+          },
+          select: { id: true },
+        })
+      )
+        throw new ConflictException('Já há uma comanda deste clube no PDV.');
       const current = sub.agreements[0];
       if (current) {
         if (current.status === 'PENDING' && current.checkoutUrl)
@@ -221,7 +233,7 @@ export class ClubRecurring {
     });
     return { checkoutUrl: url };
   }
-  async stop(actor: Operator, subscriptionId: string) {
+  private async ownedAgreement(actor: Operator, subscriptionId: string) {
     const { companyId } = actor;
     await this.ops.assertRead(actor, ['CLIENT', 'ADMIN', 'OWNER']);
     if (actor.role !== 'CLIENT')
@@ -235,11 +247,101 @@ export class ClubRecurring {
           actor.role === 'CLIENT' ? { customer: { userId: actor.userId } } : {},
       },
     });
-    if (!a?.externalId)
-      throw new NotFoundException('Autorização ainda não localizada.');
+    if (!a) throw new NotFoundException('Autorização não localizada.');
+    return a;
+  }
+  // Recover a missed notification by reading only the selected merchant's resources.
+  async sync(actor: Operator, subscriptionId: string) {
+    const a = await this.ownedAgreement(actor, subscriptionId);
+    const { companyId } = actor;
     const c = await this.merchant.context(companyId);
     const provider = this.registry.get('MERCADO_PAGO');
-    await provider.cancelSubscription!(a.externalId, c, false);
+    let externalId = a.externalId;
+    if (!externalId) {
+      const found = await request(
+        'https://api.mercadopago.com/preapproval/search?external_reference=' +
+          a.id,
+        { Authorization: 'Bearer ' + c.credentials },
+      );
+      const matches = Array.isArray(found.results)
+        ? found.results.filter(
+            (r: { external_reference?: string }) =>
+              r.external_reference === a.id,
+          )
+        : [];
+      if (matches.length !== 1 || found.paging?.total > 1)
+        throw new ConflictException(
+          'Autorização ainda não confirmada. Não repita a contratação.',
+        );
+      externalId = id(matches[0].id);
+    }
+    if (!/^[a-zA-Z0-9_-]+$/.test(externalId))
+      throw new ConflictException('Identificador de contrato inválido.');
+    const current = await provider.getSubscription!(externalId, c);
+    if (
+      current.externalReference !== a.id ||
+      current.externalSubscriptionId !== externalId
+    )
+      throw new ConflictException('Contrato divergente.');
+    await this.apply(companyId, c, current);
+    if (current.status !== 'ACTIVE') return { checked: 0 };
+    const response = await request(
+      'https://api.mercadopago.com/authorized_payments/search?preapproval_id=' +
+        externalId +
+        '&limit=100',
+      { Authorization: 'Bearer ' + c.credentials },
+    );
+    if (
+      !Array.isArray(response.results) ||
+      response.paging?.total > 100 ||
+      response.results.length > 100
+    )
+      throw new ConflictException('Histórico de faturas incompleto.');
+    type Invoice = {
+      preapproval_id: string;
+      payment?: { id?: string };
+      debit_date: string;
+    };
+    const rows: Invoice[] = response.results;
+    let checked = 0;
+    for (const row of rows.sort(
+      (x, y) => Date.parse(x.debit_date) - Date.parse(y.debit_date),
+    )) {
+      if (row.preapproval_id !== externalId)
+        throw new ConflictException('Fatura de outro contrato.');
+      if (!row.payment?.id) continue;
+      const paymentId = id(row.payment.id);
+      const event = await provider.getPayment(paymentId, c);
+      if (
+        event.externalPaymentId !== paymentId ||
+        event.externalReference !== a.id
+      )
+        throw new ConflictException('Pagamento divergente.');
+      await this.apply(companyId, c, {
+        ...event,
+        externalSubscriptionId: externalId,
+        type: 'subscription_authorized_payment',
+        periodStart: row.debit_date,
+      });
+      checked++;
+    }
+    return { checked };
+  }
+  async stop(actor: Operator, subscriptionId: string) {
+    const { companyId } = actor;
+    const a = await this.ownedAgreement(actor, subscriptionId);
+    if (!a.externalId)
+      throw new ConflictException('Consulte a autorização antes de cancelar.');
+    const c = await this.merchant.context(companyId);
+    const provider = this.registry.get('MERCADO_PAGO');
+    const before = await provider.getSubscription!(a.externalId, c);
+    if (
+      before.externalReference !== a.id ||
+      before.externalSubscriptionId !== a.externalId
+    )
+      throw new ConflictException('Contrato divergente.');
+    if (before.status !== 'CANCELED')
+      await provider.cancelSubscription!(a.externalId, c, false);
     const event = await provider.getSubscription!(a.externalId, c);
     if (event.status !== 'CANCELED')
       throw new ConflictException('Cancelamento pendente.');
@@ -283,7 +385,11 @@ export class ClubRecurring {
           }));
         if (!row || row.id !== e.externalReference)
           throw new ConflictException('Contrato divergente.');
-        if (row.status === 'CANCELLED') return;
+        if (
+          row.status === 'CANCELLED' ||
+          (e.status === 'PENDING' && row.status === 'ACTIVE')
+        )
+          return;
         const cancelled = e.status === 'CANCELED';
         await tx.clubAgreement.update({
           where: { id: row.id },
@@ -329,6 +435,21 @@ export class ClubRecurring {
           cycle: { subscriptionId: sub.id },
         },
       });
+      if (
+        !old &&
+        (e.status === 'APPROVED' || e.status === 'PENDING') &&
+        sub.renewalMode !== 'CARD'
+      )
+        throw new ConflictException(
+          'Cobrança após cancelamento requer revisão.',
+        );
+      if (
+        old &&
+        !old.paidAt &&
+        e.status === 'APPROVED' &&
+        (a.status !== 'ACTIVE' || sub.renewalMode !== 'CARD')
+      )
+        throw new ConflictException('A autorização foi encerrada.');
       let cycleId = old?.cycleId;
       if (!cycleId && e.type !== 'subscription_authorized_payment')
         throw new ConflictException('Aguardando fatura verificada.');
@@ -370,6 +491,11 @@ export class ClubRecurring {
         ].includes(e.status)
       )
         throw new ConflictException('Estado desconhecido.');
+      if (
+        e.status === 'REFUNDED' &&
+        (!e.refundedAmountCents || e.refundedAmountCents > e.amountCents)
+      )
+        throw new ConflictException('Valor estornado inválido.');
       const status: Settlement['status'] =
         e.status === 'REFUNDED'
           ? (e.refundedAmountCents ?? 0) >= e.amountCents
@@ -391,7 +517,13 @@ export class ClubRecurring {
           role: owner.role,
         },
         cycleId,
-        { reference, amountCents: e.amountCents, currency: e.currency, status },
+        {
+          reference,
+          amountCents: e.amountCents,
+          currency: e.currency,
+          status,
+          refundedCents: e.refundedAmountCents,
+        },
       );
       if (p.status === 'DECLINED' && sub.customer.userId) {
         await tx.notification.createMany({

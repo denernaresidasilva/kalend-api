@@ -847,3 +847,9 @@ Smoke `/tmp/kalend-qa-integrated-94ru5w/campaign-smoke.json`: 3 PASS, failures v
 - API 49aaf6e e Web d91e6d2 em develop. PostgreSQL 16 efêmero aprovou os 285 testes da cobrança e registrou uso concorrente do lock. Web 10efe69 acrescentou aceite da renovação no balcão.
 - Agenda pública e interna bloqueiam mensalidade vencida de clube mensal com histórico pago, salvo aceite explícito. A reserva guarda os clubes exigidos e não antecipa descontos. A abertura da comanda do atendimento verifica período pago de todos eles. A renovação presencial usa comanda independente e exige encerrar previamente a autorização automática.
 - Após a mudança, passaram os 115 casos nativos de operações e agenda, 1.049 unitários da API e 452 testes Web. Lint, typecheck e builds locais sem erros. Sem acesso à VPS.
+
+### Conciliação e estornos
+
+- Actions API 48957545011 aprovou a qualidade de 49aaf6e e bloqueou o deploy em FRESH_RESTORED_DEV_BACKUP_REQUIRED. Web 48957552145 concluiu o deploy automático de d91e6d2. No run 48957797803, a consulta de contrato expirou após 15 segundos. Nenhum acesso direto à VPS, backup ou alteração dos controles.
+- A consulta de faturas usa as credenciais do estabelecimento, valida o contrato e reaplica a mesma liquidação transacional. O limite é 100 faturas por consulta, com erro explícito acima disso. A reserva de checkout impede nova contratação quando há comanda de renovação aberta e o recebimento PDV verifica a proteção inversa.
+- Estorno externo acumulado preserva o valor original, impede regressão e recalcula comissões e pontos proporcionalmente. Um atendimento sem entrada fictícia de caixa gerou comissão de 1.000 centavos, reduzida a 696 com estorno de 3.000 em 9.900 centavos e zerada no estorno total. A Web 31fa40e oferece consulta e detalha os estornos.

@@ -446,121 +446,467 @@ it('manually reconciles only the authorized company with current global rights a
  expect(await db.posReceipt.count()).toBe(1);expect(await db.payment.count()).toBe(0);
 });
 
-import {recordSettlement,type Settlement} from '../src/operations/cycle-payment.js';
-it('card cycles isolate merchants and grant once under concurrent retries, rollback and refund',async()=>{
- const c=await loyaltyCustomer(),def=await clubDefinition(),now=new Date();
- const sub=await db.posClientSubscription.create({data:{companyId:a.id,customerId:c.customer.id,definitionId:def.id,nextRenewalAt:now}});
- const cycle=await db.posClientSubscriptionCycle.create({data:{companyId:a.id,subscriptionId:sub.id,startsAt:now,endsAt:new Date(+now+86400000),ordinal:1}});
- const reference=randomUUID();
- const settle=(status:Settlement['status'],tenant=a,amountCents=9900,ref=reference)=>db.$transaction(tx=>recordSettlement(tx,actor(tenant),cycle.id,{reference:ref,amountCents,currency:'BRL',status}));
- await expect(settle('APPROVED',b)).rejects.toThrow();
- await expect(settle('APPROVED',a,99)).rejects.toThrow();
- for(const state of ['PENDING','PROCESSING','DECLINED'] as const) await settle(state);
- expect(await db.posPackageWallet.count()).toBe(0);
- await expect(db.$transaction(async tx=>{await recordSettlement(tx,actor(),cycle.id,{reference,amountCents:9900,currency:'BRL',status:'APPROVED'});throw Error('rollback')})).rejects.toThrow('rollback');
- expect(await db.posPackageWallet.count()).toBe(0);
- await Promise.all(Array.from({length:5},()=>settle('APPROVED')));
- await expect(settle('APPROVED',a,9900,randomUUID())).rejects.toThrow();
- expect(await db.posPackageSession.count()).toBe(1);
- expect(await db.clientCyclePayment.count()).toBe(1);
- expect(await db.posSale.count()).toBe(0);
- expect((await packages.wallets(c.actor,true))[0].usable).toBe(true);
- await settle('REFUNDED');await settle('APPROVED');
- expect((await packages.wallets(c.actor,true))[0].usable).toBe(false);
+import {
+  recordSettlement,
+  type Settlement,
+} from '../src/operations/cycle-payment.js';
+it('card cycles isolate merchants and grant once under concurrent retries, rollback and refund', async () => {
+  const c = await loyaltyCustomer(),
+    def = await clubDefinition(),
+    now = new Date();
+  const sub = await db.posClientSubscription.create({
+    data: {
+      companyId: a.id,
+      customerId: c.customer.id,
+      definitionId: def.id,
+      nextRenewalAt: now,
+    },
+  });
+  const cycle = await db.posClientSubscriptionCycle.create({
+    data: {
+      companyId: a.id,
+      subscriptionId: sub.id,
+      startsAt: now,
+      endsAt: new Date(+now + 86400000),
+      ordinal: 1,
+    },
+  });
+  const reference = randomUUID();
+  const settle = (
+    status: Settlement['status'],
+    tenant = a,
+    amountCents = 9900,
+    ref = reference,
+  ) =>
+    db.$transaction((tx) =>
+      recordSettlement(tx, actor(tenant), cycle.id, {
+        reference: ref,
+        amountCents,
+        currency: 'BRL',
+        status,
+      }),
+    );
+  await expect(settle('APPROVED', b)).rejects.toThrow();
+  await expect(settle('APPROVED', a, 99)).rejects.toThrow();
+  for (const state of ['PENDING', 'PROCESSING', 'DECLINED'] as const)
+    await settle(state);
+  expect(await db.posPackageWallet.count()).toBe(0);
+  await expect(
+    db.$transaction(async (tx) => {
+      await recordSettlement(tx, actor(), cycle.id, {
+        reference,
+        amountCents: 9900,
+        currency: 'BRL',
+        status: 'APPROVED',
+      });
+      throw Error('rollback');
+    }),
+  ).rejects.toThrow('rollback');
+  expect(await db.posPackageWallet.count()).toBe(0);
+  await Promise.all(Array.from({ length: 5 }, () => settle('APPROVED')));
+  await expect(settle('APPROVED', a, 9900, randomUUID())).rejects.toThrow();
+  expect(await db.posPackageSession.count()).toBe(1);
+  expect(await db.clientCyclePayment.count()).toBe(1);
+  expect(await db.posSale.count()).toBe(0);
+  expect((await packages.wallets(c.actor, true))[0].usable).toBe(true);
+  await commissions.rules(actor(), {
+    serviceId: a.service.id,
+    professionalId: a.profiles[0].id,
+    percentBps: 2000,
+  });
+  const use = await packageUseSale(
+    c,
+    (await db.posPackageSession.findFirstOrThrow()).id,
+  );
+  await ops.lineAction(actor(), use.line.id, 'start');
+  await ops.lineAction(actor(), use.line.id, 'complete');
+  await ops.finalize(actor(), use.sale.id);
+  const earned = async () =>
+    (
+      await db.posCommission.findFirstOrThrow({
+        where: { saleId: use.sale.id },
+      })
+    ).amountCents;
+  expect(await earned()).toBe(1000);
+  expect(await db.posReceipt.count()).toBe(0);
+  const partial = (refundedCents: number) =>
+    db.$transaction((tx) =>
+      recordSettlement(tx, actor(), cycle.id, {
+        reference,
+        amountCents: 9900,
+        currency: 'BRL',
+        status: 'REFUND_REVIEW',
+        refundedCents,
+      }),
+    );
+  await partial(1000);
+  await partial(3000);
+  await partial(1000);
+  expect((await db.clientCyclePayment.findFirstOrThrow()).refundedCents).toBe(
+    3000,
+  );
+  expect(await earned()).toBe(696);
+  await expect(
+    db.clientCyclePayment.updateMany({ data: { amountCents: 9901 } }),
+  ).rejects.toThrow('immutable');
+  await settle('REFUNDED');
+  await settle('APPROVED');
+  expect(await earned()).toBe(0);
+  expect((await packages.wallets(c.actor, true))[0].usable).toBe(false);
 });
-import {Test} from '@nestjs/testing';
-import {ClubRecurring,ClubWebhookController} from '../src/operations/club-recurring.js';
+import { Test } from '@nestjs/testing';
+import {
+  ClubRecurring,
+  ClubWebhookController,
+} from '../src/operations/club-recurring.js';
 import request from 'supertest';
-import {ClientSubscriptionsController} from '../src/operations/operations.controllers.js';
-import {ClientServiceGatewayService} from '../src/operations/client-service-gateway.service.js';
-import {TenantGuard} from '../src/auth/tenant.guard.js';
-import {ProductAccessGuard} from '../src/billing/product-access.guard.js';
-import {UnitGuard} from '../src/units/unit.guard.js';
-it('HTTP client club history exposes own PDV settlement once and rejects forged approvals',async()=>{
- const c=await loyaltyCustomer(),def=await clubDefinition();
- await buyClub(c,def.id);
- const builder=Test.createTestingModule({controllers:[ClientSubscriptionsController],providers:[{provide:ClubRecurring,useValue:{}},{provide:ClientSubscriptionsService,useValue:clientSubscriptions},{provide:ClientServiceGatewayService,useValue:{}}]});
- for(const guard of [TenantGuard,ProductAccessGuard,UnitGuard])builder.overrideGuard(guard).useValue({canActivate:()=>true});
- const app=(await builder.compile()).createNestApplication();
- app.use((req:{tenant:Operator;auth:unknown},_res:unknown,next:()=>void)=>{req.tenant=c.actor;req.auth={user:{id:c.actor.userId}};next()});
- await app.init();
- try{
- const path='/operations/client-subscriptions';
- const rows=await Promise.all([1,2].map(()=>request(app.getHttpServer()).get(path+'/mine').expect(200)));
- for(const r of rows)expect(r.body[0].cycles[0].payments).toEqual([expect.objectContaining({status:'APPROVED',channel:'PDV',amountCents:9900})]);
- await request(app.getHttpServer()).post(path+'/'+rows[0].body[0].id+'/cancel').send({status:'APPROVED'}).expect(400);
- }finally{await app.close()}
+import { ClientSubscriptionsController } from '../src/operations/operations.controllers.js';
+import { ClientServiceGatewayService } from '../src/operations/client-service-gateway.service.js';
+import { TenantGuard } from '../src/auth/tenant.guard.js';
+import { ProductAccessGuard } from '../src/billing/product-access.guard.js';
+import { UnitGuard } from '../src/units/unit.guard.js';
+it('HTTP client club history exposes own PDV settlement once and rejects forged approvals', async () => {
+  const c = await loyaltyCustomer(),
+    def = await clubDefinition();
+  await buyClub(c, def.id);
+  const builder = Test.createTestingModule({
+    controllers: [ClientSubscriptionsController],
+    providers: [
+      { provide: ClubRecurring, useValue: {} },
+      { provide: ClientSubscriptionsService, useValue: clientSubscriptions },
+      { provide: ClientServiceGatewayService, useValue: {} },
+    ],
+  });
+  for (const guard of [TenantGuard, ProductAccessGuard, UnitGuard])
+    builder.overrideGuard(guard).useValue({ canActivate: () => true });
+  const app = (await builder.compile()).createNestApplication();
+  app.use(
+    (
+      req: { tenant: Operator; auth: unknown },
+      _res: unknown,
+      next: () => void,
+    ) => {
+      req.tenant = c.actor;
+      req.auth = { user: { id: c.actor.userId } };
+      next();
+    },
+  );
+  await app.init();
+  try {
+    const path = '/operations/client-subscriptions';
+    const rows = await Promise.all(
+      [1, 2].map(() =>
+        request(app.getHttpServer())
+          .get(path + '/mine')
+          .expect(200),
+      ),
+    );
+    for (const r of rows)
+      expect(r.body[0].cycles[0].payments).toEqual([
+        expect.objectContaining({
+          status: 'APPROVED',
+          channel: 'PDV',
+          amountCents: 9900,
+        }),
+      ]);
+    await request(app.getHttpServer())
+      .post(path + '/' + rows[0].body[0].id + '/cancel')
+      .send({ status: 'APPROVED' })
+      .expect(400);
+  } finally {
+    await app.close();
+  }
 });
 
-import {createHmac} from 'node:crypto';
-import {GatewayRegistry} from '../src/billing/gateway.provider.js';
-import {vi} from 'vitest';
-it('HTTP signed card cycles verify the provider, decline, retry concurrently and refund without POS revenue',async()=>{
- const c=await loyaltyCustomer(),def=await clubDefinition(),now=new Date();
- const sub=await db.posClientSubscription.create({data:{companyId:a.id,customerId:c.customer.id,definitionId:def.id,nextRenewalAt:now}});
- const config=await db.clientServiceGatewayConfiguration.create({data:{companyId:a.id}});
- const secret=randomUUID();
- const service=new ClubRecurring(db as never,ops,{context:()=>({environment:'SANDBOX',credentials:'test',webhookSecret:secret,configurationVersion:config.updatedAt})} as never,new GatewayRegistry());
- const app=(await Test.createTestingModule({controllers:[ClubWebhookController],providers:[{provide:ClubRecurring,useValue:service}]}).compile()).createNestApplication({rawBody:true});
- await app.init();
- let state='rejected',agreement='',amount=99,creates=0;
- vi.stubEnv('CLUB_RETURN_URL','https://example.test/conta');
- vi.stubGlobal('fetch',async(target:URL,opts:RequestInit)=>{const url=String(target);
- if(url.endsWith('/preapproval')){
- creates++;
- agreement=JSON.parse(opts.body as string).external_reference;
- return Response.json({external_reference:agreement,id:'sub1',init_point:'https://www.mercadopago.com.br/checkout'});
- }
- if(url.endsWith('/preapproval/sub1'))return Response.json({id:'sub1',external_reference:agreement,status:opts.method==='PUT'?'cancelled':state==='cancelled'?'cancelled':'authorized'});
- if(url.endsWith('/authorized_payments/42'))return Response.json({preapproval_id:'sub1',payment:{id:73},debit_date:now.toISOString()});
- if(url.endsWith('/v1/payments/73'))return Response.json({id:73,external_reference:agreement,live_mode:false,status:state,currency_id:'BRL',transaction_amount:amount,transaction_amount_refunded:state==='refunded'?99:0});
- throw Error('unexpected request');
- });
- const send=(resource='42',valid=true,company=a.id)=>{
- const ts=Math.floor(Date.now()/1000),sig=createHmac('sha256',secret).update('id:'+resource+';request-id:qa;ts:'+ts+';').digest('hex');
- return request(app.getHttpServer()).post('/webhooks/client-services/'+company+'?data.id='+resource).set('x-signature','ts='+ts+',v1='+(valid?sig:'bad')).set('x-request-id','qa').send({id:1,live_mode:false,type:resource==='42'?'subscription_authorized_payment':'subscription_preapproval',data:{id:resource},status:'approved'});
- };
- try{
- const body={accepted:true,amountCents:9900};
- await expect(service.checkout(c.actor,sub.id,{...body,cardNumber:'never'})).rejects.toThrow();
- await service.checkout(c.actor,sub.id,body);await service.checkout(c.actor,sub.id,body);
- expect(creates).toBe(1);
- await send('42',false).expect(401);
- await send('sub1').expect(201);
- await send('42',true,b.id).expect(409);
- amount=1;await send().expect(409);amount=99;
- await send().expect(201);
- expect(await db.posPackageSession.count()).toBe(0);
- expect(await db.notification.count({where:{userId:c.actor.userId}})).toBe(1);
- state='approved';
- await Promise.all([send().expect(201),send().expect(201),send().expect(201)]);
- expect(await db.posPackageSession.count()).toBe(1);
- expect(await db.posSale.count()).toBe(0);
- state='refunded';await send().expect(201);
- expect((await db.posPackageWallet.findFirstOrThrow()).status).toBe('SUSPENDED');
- state='cancelled';await service.stop(c.actor,sub.id);
- expect((await db.posClientSubscription.findFirstOrThrow()).renewalMode).toBe('MANUAL_PDV');
- }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();await app.close()}
+import { createHmac } from 'node:crypto';
+import { GatewayRegistry } from '../src/billing/gateway.provider.js';
+import { vi } from 'vitest';
+it('HTTP signed card cycles verify the provider, decline, retry concurrently and refund without POS revenue', async () => {
+  const c = await loyaltyCustomer(),
+    def = await clubDefinition(),
+    now = new Date();
+  const sub = await db.posClientSubscription.create({
+    data: {
+      companyId: a.id,
+      customerId: c.customer.id,
+      definitionId: def.id,
+      nextRenewalAt: now,
+    },
+  });
+  const config = await db.clientServiceGatewayConfiguration.create({
+    data: { companyId: a.id },
+  });
+  const secret = randomUUID();
+  const service = new ClubRecurring(
+    db as never,
+    ops,
+    {
+      context: () => ({
+        environment: 'SANDBOX',
+        credentials: 'test',
+        webhookSecret: secret,
+        configurationVersion: config.updatedAt,
+      }),
+    } as never,
+    new GatewayRegistry(),
+  );
+  const app = (
+    await Test.createTestingModule({
+      controllers: [ClubWebhookController],
+      providers: [{ provide: ClubRecurring, useValue: service }],
+    }).compile()
+  ).createNestApplication({ rawBody: true });
+  await app.init();
+  let state = 'rejected',
+    agreement = '',
+    amount = 99,
+    creates = 0;
+  vi.stubEnv('CLUB_RETURN_URL', 'https://example.test/conta');
+  vi.stubGlobal('fetch', async (target: URL, opts: RequestInit) => {
+    const url = String(target);
+    if (url.endsWith('/preapproval')) {
+      creates++;
+      agreement = JSON.parse(opts.body as string).external_reference;
+      return Response.json({
+        external_reference: agreement,
+        id: 'sub1',
+        init_point: 'https://www.mercadopago.com.br/checkout',
+      });
+    }
+    if (url.endsWith('/preapproval/sub1'))
+      return Response.json({
+        id: 'sub1',
+        external_reference: agreement,
+        status:
+          opts.method === 'PUT'
+            ? 'cancelled'
+            : state === 'cancelled'
+              ? 'cancelled'
+              : 'authorized',
+      });
+    if (url.includes('/authorized_payments/search?'))
+      return Response.json({
+        paging: { total: 1 },
+        results: [
+          {
+            preapproval_id: 'sub1',
+            payment: { id: 73 },
+            debit_date: now.toISOString(),
+          },
+        ],
+      });
+    if (url.endsWith('/authorized_payments/42'))
+      return Response.json({
+        preapproval_id: 'sub1',
+        payment: { id: 73 },
+        debit_date: now.toISOString(),
+      });
+    if (url.endsWith('/v1/payments/73'))
+      return Response.json({
+        id: 73,
+        external_reference: agreement,
+        live_mode: false,
+        status: state,
+        currency_id: 'BRL',
+        transaction_amount: amount,
+        transaction_amount_refunded: state === 'refunded' ? 99 : 0,
+      });
+    throw Error('unexpected request');
+  });
+  const send = (resource = '42', valid = true, company = a.id) => {
+    const ts = Math.floor(Date.now() / 1000),
+      sig = createHmac('sha256', secret)
+        .update('id:' + resource + ';request-id:qa;ts:' + ts + ';')
+        .digest('hex');
+    return request(app.getHttpServer())
+      .post('/webhooks/client-services/' + company + '?data.id=' + resource)
+      .set('x-signature', 'ts=' + ts + ',v1=' + (valid ? sig : 'bad'))
+      .set('x-request-id', 'qa')
+      .send({
+        id: 1,
+        live_mode: false,
+        type:
+          resource === '42'
+            ? 'subscription_authorized_payment'
+            : 'subscription_preapproval',
+        data: { id: resource },
+        status: 'approved',
+      });
+  };
+  try {
+    const body = { accepted: true, amountCents: 9900 };
+    await expect(
+      service.checkout(c.actor, sub.id, { ...body, cardNumber: 'never' }),
+    ).rejects.toThrow();
+    await service.checkout(c.actor, sub.id, body);
+    await service.checkout(c.actor, sub.id, body);
+    expect(creates).toBe(1);
+    await send('42', false).expect(401);
+    await send('sub1').expect(201);
+    await expect(packages.deactivate(actor(), def.id)).rejects.toThrow(
+      'contratos',
+    );
+    await expect(
+      packages.sell(actor(), {
+        customerId: c.customer.id,
+        definitionId: def.id,
+        idempotencyKey: randomUUID(),
+      }),
+    ).rejects.toThrow('cartão');
+    await expect(service.sync(actor(b), sub.id)).rejects.toThrow('Autorização');
+    await send('42', true, b.id).expect(409);
+    amount = 1;
+    await send().expect(409);
+    amount = 99;
+    await send().expect(201);
+    expect(await db.posPackageSession.count()).toBe(0);
+    expect(
+      await db.notification.count({ where: { userId: c.actor.userId } }),
+    ).toBe(1);
+    state = 'approved';
+    await Promise.all([
+      send().expect(201),
+      send().expect(201),
+      send().expect(201),
+      service.sync(c.actor, sub.id),
+    ]);
+    expect(await service.sync(c.actor, sub.id)).toEqual({ checked: 1 });
+    expect(await db.posPackageSession.count()).toBe(1);
+    expect(await db.posSale.count()).toBe(0);
+    state = 'refunded';
+    await send().expect(201);
+    expect((await db.posPackageWallet.findFirstOrThrow()).status).toBe(
+      'SUSPENDED',
+    );
+    state = 'cancelled';
+    await service.stop(c.actor, sub.id);
+    expect(
+      (await db.posClientSubscription.findFirstOrThrow()).renewalMode,
+    ).toBe('MANUAL_PDV');
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await app.close();
+  }
 });
 
-it('client club overdue booking requires explicit agreement then a separate paid POS renewal',async()=>{
- const c=await loyaltyCustomer(),def=await clubDefinition();
- await buyClub(c,def.id);
- const past=new Date(Date.now()-1000);
- await db.posClientSubscription.updateMany({where:{companyId:a.id},data:{nextRenewalAt:past}});
- await db.posClientSubscriptionCycle.updateMany({where:{companyId:a.id},data:{startsAt:new Date(+past-86400000),endsAt:past}});
- await clientSubscriptions.reconcile([a.id]);
- const body={...payload(),customer:{name:c.customer.name,email:c.customer.email,phone:c.customer.phone}};
- await expect(bookings.request(a.slug,body,0,c.actor.userId)).rejects.toThrow('Mensalidade vencida');
- const row=await bookings.request(a.slug,{...body,renewAtCounter:true},0,c.actor.userId);
- expect(row.renewalRequired).toBe(true);
- expect(row.items[0].priceCents).toBe(5000);
- await bookings.decide(a.id,row.id,'CONFIRMED');
- const input={bookingRequestId:row.id,idempotencyKey:randomUUID()};
- await expect(ops.openSale(actor(),input)).rejects.toThrow('Renove o clube');
- await buyClub(c,def.id);
- expect((await ops.openSale(actor(),input)).bookingRequestId).toBe(row.id);
- const report=await clientSubscriptions.revenue(actor());
- expect(report.monthlyCents).toBe(0);
- expect(report.payments[0]._sum.amountCents).toBe(19800);
+it('client club overdue booking requires explicit agreement then a separate paid POS renewal', async () => {
+  const c = await loyaltyCustomer(),
+    def = await clubDefinition();
+  await buyClub(c, def.id);
+  const past = new Date(Date.now() - 1000);
+  await db.posClientSubscription.updateMany({
+    where: { companyId: a.id },
+    data: { nextRenewalAt: past },
+  });
+  await db.posClientSubscriptionCycle.updateMany({
+    where: { companyId: a.id },
+    data: { startsAt: new Date(+past - 86400000), endsAt: past },
+  });
+  await clientSubscriptions.reconcile([a.id]);
+  const body = {
+    ...payload(),
+    customer: {
+      name: c.customer.name,
+      email: c.customer.email,
+      phone: c.customer.phone,
+    },
+  };
+  await expect(
+    bookings.request(a.slug, body, 0, c.actor.userId),
+  ).rejects.toThrow('Mensalidade vencida');
+  const row = await bookings.request(
+    a.slug,
+    { ...body, renewAtCounter: true },
+    0,
+    c.actor.userId,
+  );
+  expect(row.renewalRequired).toBe(true);
+  expect(row.items[0].priceCents).toBe(5000);
+  await bookings.decide(a.id, row.id, 'CONFIRMED');
+  const input = { bookingRequestId: row.id, idempotencyKey: randomUUID() };
+  await expect(ops.openSale(actor(), input)).rejects.toThrow('Renove o clube');
+  await buyClub(c, def.id);
+  expect((await ops.openSale(actor(), input)).bookingRequestId).toBe(row.id);
+  const report = await clientSubscriptions.revenue(actor());
+  expect(report.monthlyCents).toBe(0);
+  expect(report.payments[0]._sum.amountCents).toBe(19800);
+});
+
+it('card cycles fund the next calendar month once and ignore a replay from the prior month', async () => {
+  const c = await loyaltyCustomer(),
+    def = await clubDefinition(),
+    now = new Date();
+  const sub = await db.posClientSubscription.create({
+    data: {
+      companyId: a.id,
+      customerId: c.customer.id,
+      definitionId: def.id,
+      nextRenewalAt: now,
+      renewalMode: 'CARD',
+    },
+  });
+  const config = await db.clientServiceGatewayConfiguration.create({
+    data: { companyId: a.id },
+  });
+  const agreement = await db.clubAgreement.create({
+    data: {
+      companyId: a.id,
+      subscriptionId: sub.id,
+      startsAt: now,
+      amountCents: 9900,
+      status: 'ACTIVE',
+      externalId: 'qa-schedule',
+    },
+  });
+  const recurring = new ClubRecurring(
+    db as never,
+    ops,
+    {} as never,
+    new GatewayRegistry(),
+  );
+  const apply = (paymentId: string, start: Date) =>
+    recurring.apply(
+      a.id,
+      {
+        credentials: 'qa',
+        configurationVersion: config.updatedAt,
+        environment: 'SANDBOX',
+      },
+      {
+        externalPaymentId: paymentId,
+        externalReference: agreement.id,
+        externalSubscriptionId: agreement.externalId!,
+        environment: 'SANDBOX',
+        eventId: randomUUID(),
+        type: 'subscription_authorized_payment',
+        status: 'APPROVED',
+        periodStart: start.toISOString(),
+        amountCents: 9900,
+        currency: 'BRL',
+      },
+    );
+  await apply('first', now);
+  expect((await clientSubscriptions.revenue(actor())).monthlyCents).toBe(9900);
+  const first = await db.posClientSubscriptionCycle.findFirstOrThrow();
+  await expect(apply('other', now)).rejects.toThrow('Competência');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(first.endsAt);
+    await Promise.all([
+      apply('next', first.endsAt),
+      apply('next', first.endsAt),
+      apply('first', now),
+    ]);
+    const cycles = await db.posClientSubscriptionCycle.findMany({
+      orderBy: { ordinal: 'asc' },
+    });
+    expect(cycles).toHaveLength(2);
+    expect(cycles[1].startsAt).toEqual(first.endsAt);
+    expect(await db.posPackageSession.count()).toBe(2);
+    // The sandbox clock is now past the unrelated platform trial.
+    await expect(clientSubscriptions.revenue(actor())).rejects.toThrow();
+  } finally {
+    vi.useRealTimers();
+  }
 });
