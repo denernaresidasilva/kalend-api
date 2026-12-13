@@ -50,7 +50,7 @@ Cenários reais ainda pendentes: resposta da instância QA, pausa após
 desativação, concorrência com transporte externo e custo da conta de teste.
 Áudio, transferência efetiva, configuração por unidade adicional, criação de
 solicitação e gestão central ainda aguardam seus lotes. Base DEV de referência:
-API `9093f04`, Web `ad1c767`. O código desta etapa ainda não tem SHA em DEV.
+API `9093f04`, Web `ad1c767`. A referência acima é anterior à publicação registrada no final deste relatório.
 
 ## Treinamento e catálogo
 
@@ -110,6 +110,7 @@ mensagens nem consome o provedor.
 
 - 1.069 unitários da API, 261 HTTP E2E na rodada completa e 88 casos PostgreSQL
   da suíte operacional, incluindo orçamento concorrente e solicitação da IA.
+  A rodada completa final do PostgreSQL passou com 304 testes em 19 suítes.
 - 461 testes Web, sete testes de release Web, 20 testes de release da API,
   TypeScript, lint e builds.
 - Restauração efêmera do ledger DEV 66, com 129 tabelas. As cinco migrations
@@ -118,3 +119,37 @@ mensagens nem consome o provedor.
 - Commits iniciais API `662ac66`, `112ba08`, `7ac206b` e `32f38f4`.
   Web `52d3bb9` e `b1dfb57`. A homologação operacional externa permanece
   pendente de configuração autorizada da conta, instância e contatos QA.
+
+## Validação integrada e publicação
+
+O smoke isolado validou sete jornadas técnicas e quatro cenários próprios da
+Secretária IA. O navegador salvou e restaurou o treinamento, conferiu preços do
+catálogo atual, verificou as permissões entre empresas e exercitou oito
+larguras de tela. A primeira rodada detectou overflow de um botão a 320 px.
+A correção `492e210` foi revalidada na execução final, sem falhas no cenário da IA.
+
+A API `096ade39e1b4688b7305063ae2571516080d9bbb` foi enviada a `develop` e
+ativada em DEV pelo workflow oficial. O gate exigiu a restauração do backup
+do ledger 66 antes do DDL e confirmou o ledger 71 após a migration. O health
+público retornou o SHA e banco conectado. Os endpoints de configuração da
+empresa e de gestão central devolveram HTTP 401 em verificação sem sessão.
+[Actions API DEV](https://github.com/denernaresidasilva/kalend-api/actions/runs/49177305009).
+
+O encaminhamento do WhatsApp usa a conexão Evolution já pareada da empresa.
+Há uma unidade de destino ativa por conexão. Cada unidade conserva sua
+configuração e dados de conversa quando a proprietária altera o vínculo.
+
+A homologação operacional externa exige credencial OpenAI provisionada no
+backend, orçamento e provedor habilitados no Super Admin, uma empresa e
+instância Evolution QA em quarentena, contatos explicitamente autorizados,
+inscrição do webhook existente e ativação na unidade QA. Para áudio, o controle
+de transcrição precisa ser habilitado. A publicação por si só preserva o
+atendimento externo desativado. Os ensaios utilizaram provedores e transporte
+controlados.
+
+O Web `492e210d278f5ee5f5d0899946d3ae5f7e1cfd17` foi enviado a `develop` após
+a verificação da API. O workflow concluiu qualidade e deploy. O health público
+do Web confirmou o SHA publicado e o contrato de unidades. Essa publicação
+entrega o menu por plano, o treinamento, os controles de conversa, a agenda,
+o painel do Super Admin e a Central de Logs.
+[Actions Web DEV](https://github.com/denernaresidasilva/kalend-web/actions/runs/49178031802).
