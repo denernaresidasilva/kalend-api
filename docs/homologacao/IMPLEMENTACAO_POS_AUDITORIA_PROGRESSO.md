@@ -4,7 +4,13 @@ Início: 06/11/2026. Base API e261ebd / Web 18634eb, develop.
 Entrega integrada: sem push intermediário; QA oficial será independente após publicação.
 PROD/main preservados. Sem cobranças reais ou mensagens a clientes reais.
 
-A etapa mais recente está na [matriz de prontidão da homologação oficial](HOMOLOGACAO_OFICIAL_ETAPA_1.md).
+A etapa mais recente está no [roteiro de Páginas do Sistema e funil](HOMOLOGACAO_PAGINAS_FUNIL_2026.md).
+
+## 13/12/2026 — Páginas do Sistema e funil comercial
+
+- **Implementado.** Catálogo de rotas do Super Admin, landing com rascunho e versões publicadas, campanhas de teste, cadastro idempotente, uso do checkout SaaS existente, métricas e Central de Logs por correlação.
+- **Validado localmente.** Testes HTTP e PostgreSQL passaram para autorização, limites da campanha, expiração, reentrega e conversão. O ensaio de backup restaurou o ledger 65 e verificou o schema da migration 66. Os cenários finais para DEV estão no roteiro.
+- **Publicação e homologação.** A evidência DEV anterior confirma a API `ff4bf1e`, Web `d069c3b` e ledger 65. A candidata depende do gate de backup restaurado de DEV e da confirmação dos novos SHAs. Testes oficiais dos provedores seguem condicionados à homologação sandbox autorizada.
 
 ## 12/12/2026 — homologação técnica de pagamentos e notificações
 
