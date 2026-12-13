@@ -172,9 +172,8 @@ export class WhatsAppInbox {
         ),
         scope,
       );
-      await tx.aiWhatsAppContact.upsert({
-        where: { unitId_contactKey: { unitId: unit.id, contactKey: key } },
-        create: {
+      await tx.aiWhatsAppContact.createMany({
+        data: {
           companyId,
           unitId: unit.id,
           contactKey: key,
@@ -183,7 +182,7 @@ export class WhatsAppInbox {
             contactScope(companyId, unit.id, key),
           ),
         },
-        update: {},
+        skipDuplicates: true,
       });
       await tx.aiWhatsAppInbound.createMany({
         data: {
