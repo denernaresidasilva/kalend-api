@@ -54,6 +54,10 @@ export function automaticBackupAuthorized(rows, files) {
       '3247e4f64d86938426e4f3f634881550be23329bafabae729f00c38557c03404',
       'e5030c0c9163408b1bdb891d56fe7fee00926c91336c685461d34b6fb923921e',
     ],
+    65: [
+      'e5030c0c9163408b1bdb891d56fe7fee00926c91336c685461d34b6fb923921e',
+      '86c81a77fcef87f3a57d5fbdc7872a0e9c7525633b277a36252b797f98d769d1',
+    ],
   };
   const authorized = transitions[rows.length];
   return (

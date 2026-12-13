@@ -90,6 +90,14 @@ uma prova correspondente ao ledger 64 e conserva as verificações de identidade
 integridade, catálogo e compatibilidade. Os checksums do par estão fixados em
 `scripts/ops/dev-backup-policy.mjs`.
 
+## Backup automático para a migration 66 em DEV
+
+O proprietário autorizou a captura e restauração verificadas pelo Actions
+exclusivamente para o par revisado de ledgers 65 → 66 em `kalend_dev`.
+A identidade de captura continua restrita à leitura. O gate exige a prova
+restaurada do ledger 65 e compara integridade, catálogo e checksums antes
+da migration. A autorização por checksum não cobre mudanças posteriores.
+
 ## Limites e verificação
 
 Não modificar PROD, main, outros sistemas, serviços globais ou backups existentes.
