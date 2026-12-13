@@ -44,7 +44,6 @@ export function validateLedger(rows, files, unfinished) {
 }
 
 export function automaticBackupAuthorized(rows, files) {
-  if (files.length !== rows.length + 1) return false;
   const transitions = {
     63: [
       '6b2672b955d676a9f2bb161a88730937edd3346a7202852bbeee5e52b7d2f55c',
@@ -58,10 +57,16 @@ export function automaticBackupAuthorized(rows, files) {
       'e5030c0c9163408b1bdb891d56fe7fee00926c91336c685461d34b6fb923921e',
       '86c81a77fcef87f3a57d5fbdc7872a0e9c7525633b277a36252b797f98d769d1',
     ],
+    66: [
+      '86c81a77fcef87f3a57d5fbdc7872a0e9c7525633b277a36252b797f98d769d1',
+      '0ec8f52ca575d98ab1d7d6622045e4c1050d4fef2ec4d8cf0623e20247b639bc',
+      71,
+    ],
   };
   const authorized = transitions[rows.length];
   return (
     !!authorized &&
+    files.length === (authorized[2] ?? rows.length + 1) &&
     digest(rows) === authorized[0] &&
     digest(files) === authorized[1]
   );

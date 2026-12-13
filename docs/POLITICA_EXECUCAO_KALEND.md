@@ -98,6 +98,15 @@ A identidade de captura continua restrita à leitura. O gate exige a prova
 restaurada do ledger 65 e compara integridade, catálogo e checksums antes
 da migration. A autorização por checksum não cobre mudanças posteriores.
 
+## Backup automático para a Secretária IA em DEV
+
+A tarefa de concluir a Secretária IA inclui a captura e a restauração verificadas
+pelo GitHub Actions para o par revisado de ledgers 66 → 71 de `kalend_dev`.
+A captura usa a identidade de leitura e o procedimento privado das transições
+anteriores. Os dois checksums estão fixados no gate. A migration só pode começar
+depois da restauração verificada do ledger 66. A autorização se limita à
+candidata com os cinco arquivos aditivos revisados.
+
 ## Limites e verificação
 
 Não modificar PROD, main, outros sistemas, serviços globais ou backups existentes.

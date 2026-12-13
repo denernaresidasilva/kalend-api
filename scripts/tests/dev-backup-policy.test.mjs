@@ -122,10 +122,10 @@ test('PROD, main and non-DEV identities fail before any backup decision', async 
       /CONTEXT_REQUIRED/,
     );
 });
-for (const count of [63, 64, 65]) {
-  test(`the exact ${count}-to-${count + 1} release requires a freshly restored backup`, async () => {
+for (const [count, target] of [[63, 64], [64, 65], [65, 66], [66, 71]]) {
+  test(`the exact ${count}-to-${target} release requires a freshly restored backup`, async () => {
     const deployed = files.slice(0, count);
-    const candidate = files.slice(0, count + 1);
+    const candidate = files.slice(0, target);
     assert.equal(automaticBackupAuthorized(deployed, candidate), true);
     assert.equal(automaticBackupAuthorized(baseline, candidate), false);
     assert.equal(
@@ -135,13 +135,8 @@ for (const count of [63, 64, 65]) {
     assert.equal(automaticBackupAuthorized(candidate, candidate), false);
     assert.equal(automaticBackupAuthorized(deployed, deployed), false);
     assert.equal(
-      automaticBackupAuthorized(deployed, [
-        ...deployed,
-        {
-          ...candidate[count],
-          checksum: 'modified',
-        },
-      ]),
+      automaticBackupAuthorized(deployed, candidate.map((entry, index) =>
+        index === count ? { ...entry, checksum: 'modified' } : entry)),
       false,
     );
     const e = {

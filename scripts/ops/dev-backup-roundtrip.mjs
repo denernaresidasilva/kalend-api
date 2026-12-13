@@ -26,6 +26,8 @@ const restoreRole = 'kalend_restore_reader';
 const restoreDatabase = 'kalend_restore_verified';
 const restorePort = '55432'; // Private socket directory per attempt, with TCP disabled.
 const restoredConstraintDigests = new Map([
+  ['86c81a77fcef87f3a57d5fbdc7872a0e9c7525633b277a36252b797f98d769d1',
+    'ed637aa589ca610fadd6dd1d06f8c0d1b2d174bba487186fe3a07fbf57fddbbb'],
   ['6b2672b955d676a9f2bb161a88730937edd3346a7202852bbeee5e52b7d2f55c',
     '13297d51a1555ce5ec7e0e4c3c6ac0d23e7805114ac1f0c27233c98c24231554'],
   ['3247e4f64d86938426e4f3f634881550be23329bafabae729f00c38557c03404',
