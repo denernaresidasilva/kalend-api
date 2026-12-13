@@ -35,3 +35,29 @@ export async function signupEvents(
     skipDuplicates: true,
   });
 }
+
+export const commercialLogModules = ['ACQUISITION', 'BILLING'] as const;
+export const commercialLogKinds = {
+  ACQUISITION: [
+    ...browserEvents,
+    'SIGNUP_COMPLETED',
+    'COMPANY_CREATED',
+    'TRIAL_ACTIVATED',
+    'SIGNUP_ERROR',
+  ],
+  BILLING: [
+    'CHECKOUT_STARTED',
+    'PAYMENT_CONFIRMED',
+    'SUBSCRIPTION_ACTIVATED',
+    'TRIAL_CONVERTED',
+    'CHECKOUT_ERROR',
+    'PAYMENT_FAILED',
+    'ACTIVATION_REVIEW',
+  ],
+};
+export const commercialFailures = [
+  'SIGNUP_ERROR',
+  'CHECKOUT_ERROR',
+  'PAYMENT_FAILED',
+  'ACTIVATION_REVIEW',
+];

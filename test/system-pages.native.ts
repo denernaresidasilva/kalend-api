@@ -236,6 +236,27 @@ it('protects writes, publishes validated content, separates drafts, restores his
     ),
   ).toBe(true);
 
+  const summaries = (
+    await get(
+      '/administrative-audit?summary=true&module=PAGES&correlationId=' +
+        page.id,
+      admin,
+    ).expect(200)
+  ).body.entries;
+  expect(summaries).toHaveLength(6);
+  for (const row of summaries as Array<Record<string, unknown>>) {
+    expect(row.entityType).toBe('SYSTEM_PAGE');
+    expect(Object.keys(row).sort()).toEqual([
+      'action',
+      'actorId',
+      'companyId',
+      'createdAt',
+      'entityId',
+      'entityType',
+      'id',
+    ]);
+  }
+
   const owner = newSignup({ mode: 'PAID' });
   const created = (await write('post', '/auth/trial-signup', owner).expect(201))
     .body;
@@ -401,6 +422,34 @@ it('applies the offer terms, enforces its cap with concurrency, blocks legacy by
     'TRIAL_ACTIVATED',
     'TRIAL_CONVERTED',
   ]);
+  const billing = (
+    await get(
+      '/system-pages/logs?module=BILLING&companyId=' + result.company.id,
+      admin,
+    ).expect(200)
+  ).body.entries;
+  expect(billing.map((row: { kind: string }) => row.kind).sort()).toEqual([
+    'CHECKOUT_STARTED',
+    'PAYMENT_CONFIRMED',
+    'SUBSCRIPTION_ACTIVATED',
+    'TRIAL_CONVERTED',
+  ]);
+  for (const row of billing as Array<Record<string, unknown>>) {
+    expect(row.companyId).toBe(result.company.id);
+    expect(Object.keys(row).sort()).toEqual([
+      'companyId',
+      'correlationId',
+      'createdAt',
+      'environment',
+      'id',
+      'kind',
+    ]);
+  }
+  const otherCompany = (
+    await get('/system-pages/logs?companyId=' + randomUUID(), admin).expect(200)
+  ).body.entries;
+  expect(otherCompany).toEqual([]);
+  await get('/system-pages/logs?module=UNKNOWN', admin).expect(400);
 });
 
 it('preserves a paused offer across older code rollback', async () => {

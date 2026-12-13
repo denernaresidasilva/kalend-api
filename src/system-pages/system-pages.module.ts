@@ -60,12 +60,8 @@ class SystemPagesController {
   @Get('funnel') funnel() {
     return this.pages.funnel();
   }
-  @Get('logs') logs(
-    @Query('correlationId') correlationId?: string,
-    @Query('errors') errors?: string,
-    @Query('cursor') cursor?: string,
-  ) {
-    return this.pages.logs(correlationId, errors === 'true', cursor);
+  @Get('logs') logs(@Query() query: Record<string, string>) {
+    return this.pages.logs(query);
   }
 }
 

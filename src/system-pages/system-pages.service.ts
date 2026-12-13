@@ -11,7 +11,13 @@ import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import { administrativeAudit } from '../common/administrative-audit.js';
 import { integer, object, uuid } from '../common/validation.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { browserEvents, funnelEvents } from './commercial-events.js';
+import {
+  browserEvents,
+  funnelEvents,
+  commercialLogKinds,
+  commercialLogModules,
+  commercialFailures,
+} from './commercial-events.js';
 import {
   choice,
   salesContent,
@@ -271,53 +277,60 @@ export class SystemPagesService {
     };
   }
 
-  async logs(correlationId?: string, errorsOnly = false, cursorId?: string) {
-    const correlation = correlationId ? uuid(correlationId) : undefined;
-    const cursor = cursorId
-      ? await this.db.commercialEvent.findUnique({
-          where: { id: uuid(cursorId) },
-          select: { id: true, correlationId: true, createdAt: true },
-        })
-      : null;
+  async logs(query: Record<string, unknown>) {
+    const row = object(query, [
+      'correlationId',
+      'companyId',
+      'module',
+      'errors',
+      'cursor',
+    ]);
+    const correlation =
+      row.correlationId === undefined ? null : uuid(row.correlationId);
+    const company = row.companyId === undefined ? null : uuid(row.companyId);
+    const module =
+      row.module === undefined
+        ? null
+        : choice(row.module, commercialLogModules);
+    const errors =
+      row.errors === undefined
+        ? false
+        : choice(row.errors, ['true', 'false']) === 'true';
+    const cursor =
+      row.cursor === undefined
+        ? null
+        : await this.db.commercialEvent.findUnique({
+            where: { id: uuid(row.cursor) },
+            select: { id: true, correlationId: true, createdAt: true },
+          });
     if (
-      cursorId &&
+      row.cursor &&
       (!cursor || (correlation && correlation !== cursor.correlationId))
     )
       throw new BadRequestException('FUNNEL_CURSOR_INVALID');
-    const events = await this.db.commercialEvent.findMany({
-      where: {
-        ...(correlation ? { correlationId: correlation } : {}),
-        ...(errorsOnly
-          ? {
-              kind: {
-                in: [
-                  'SIGNUP_ERROR',
-                  'CHECKOUT_ERROR',
-                  'PAYMENT_FAILED',
-                  'ACTIVATION_REVIEW',
-                ],
-              },
-            }
-          : {}),
-        ...(cursor
-          ? {
-              OR: [
-                { createdAt: { lt: cursor.createdAt } },
-                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
-              ],
-            }
-          : {}),
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: 101,
-      select: {
-        id: true,
-        kind: true,
-        correlationId: true,
-        environment: true,
-        createdAt: true,
-      },
-    });
+    const kinds = (
+      module ? commercialLogKinds[module] : [...funnelEvents]
+    ).filter((kind) => !errors || commercialFailures.includes(kind));
+
+    const events = await this.db.$queryRaw<
+      {
+        id: string;
+        kind: string;
+        correlationId: string;
+        environment: string | null;
+        createdAt: Date;
+        companyId: string | null;
+      }[]
+    >`
+      SELECT event.id, event.kind, event."correlationId", event.environment, event."createdAt", signup."companyId"
+      FROM "CommercialEvent" event
+      LEFT JOIN "PublicSignupConsent" signup ON signup."requestId" = event."correlationId"
+      WHERE event.kind IN (${Prisma.join(kinds)})
+      ${company ? Prisma.sql`AND signup."companyId" = ${company}::uuid` : Prisma.empty}
+      ${correlation ? Prisma.sql`AND event."correlationId" = ${correlation}::uuid` : Prisma.empty}
+      ${cursor ? Prisma.sql`AND (event."createdAt", event.id) < (${cursor.createdAt}, ${cursor.id}::uuid)` : Prisma.empty}
+      ORDER BY event."createdAt" DESC, event.id DESC LIMIT 101
+    `;
     return {
       entries: events.slice(0, 100),
       nextCursor: events.length > 100 ? events[99].id : null,
