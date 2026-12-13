@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
   type OnModuleInit,
@@ -42,6 +43,7 @@ import {
   savedCode,
 } from './evolution-state.js';
 import { quarantinedQaCompanyIds } from './qa-policy.js';
+import { assistantWhatsAppQa, WhatsAppInbox } from '../assistant/whatsapp-inbox.js';
 
 export type EvolutionContext = string | { scope: 'GLOBAL' };
 export const GLOBAL_EVOLUTION = { scope: 'GLOBAL' } as const;
@@ -72,6 +74,7 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
     @Inject(PrismaService) private readonly db: PrismaService,
     @Inject(EvolutionClient) private readonly client: EvolutionClient,
     @Inject(SecretVault) private readonly vault: SecretVault,
+    @Optional() @Inject(WhatsAppInbox) private readonly inbox?: WhatsAppInbox,
   ) {}
   private configuration() {
     try {
@@ -417,7 +420,9 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
         ),
       });
     // Explicit preparation repairs remote webhook drift; status polling never reconfigures it.
-    await this.client.setWebhook(row.instanceName, this.webhookUrl(row), token);
+    if (row.companyId && assistantWhatsAppQa(row.companyId))
+      await this.client.setWebhook(row.instanceName, this.webhookUrl(row), token, true);
+    else await this.client.setWebhook(row.instanceName, this.webhookUrl(row), token);
     await this.write(row, leaseId, {
       prepared: true,
       provisionRequested: false,
@@ -852,16 +857,24 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
       return this.view(row);
     });
   }
-  private async send(context: EvolutionContext, number: string, text: string) {
+  private async send(context: EvolutionContext, number: string, text: string,
+    assistant?: { connectionId: string; phone: string; authorize: () => Promise<boolean> },
+  ) {
     if (
       typeof context === 'string' &&
-      quarantinedQaCompanyIds().includes(context)
+      quarantinedQaCompanyIds().includes(context) &&
+      (!assistant || !assistantWhatsAppQa(context, assistant.phone))
     )
       throw new EvolutionFailure('QA_COMPANY_COMMUNICATION_QUARANTINED');
     let row: EvolutionConnection | undefined;
     let dispatched = false;
     try {
-      row = await this.ensure(context);
+      row = assistant && typeof context === 'string'
+        ? await this.db.evolutionConnection.findFirstOrThrow({ where: {
+          id: assistant.connectionId, companyId: context, environment: 'DEV', globalKey: null,
+          instanceName: evolutionInstanceName(context, 'DEV'),
+        } })
+        : await this.ensure(context);
       const connection = row;
       return await this.lock(connection, async (leaseId) => {
         if (!connection.prepared)
@@ -872,6 +885,8 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
           (await this.latest(connection)).status !== 'CONNECTED'
         )
           throw new EvolutionFailure('CONNECTION_NOT_OPEN');
+        if (assistant && (typeof context !== 'string' || !assistantWhatsAppQa(context, assistant.phone) ||
+          !await assistant.authorize())) throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
         dispatched = true;
         return this.client.sendTextMessage(
           connection.instanceName,
@@ -950,6 +965,14 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
   async sendTextMessage(companyId: string, number: string, text: string) {
     return this.send(uuid(companyId), evolutionPhone(number), text);
   }
+  async sendAssistantReply(
+    companyId: string, connectionId: string, phone: string, text: string,
+    authorize: () => Promise<boolean>,
+  ) {
+    if (!assistantWhatsAppQa(companyId, phone)) throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
+    return this.send(companyId, evolutionPhone(phone), text, { connectionId, phone, authorize });
+  }
+
   async sendCompanyTestMessage(companyId: string, userId: string) {
     const user = await this.recipient({
       id: userId,
@@ -1029,6 +1052,11 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
     )
       throw new UnauthorizedException('Webhook inválido.');
     const event = payload.event;
+    if (event === 'messages.upsert') {
+      if (row.companyId && row.environment === 'DEV' && row.status === 'CONNECTED')
+        await this.inbox?.receive(row.companyId, row.id, payload.data, receivedAt);
+      return { accepted: true };
+    }
     if (event !== 'qrcode.updated' && event !== 'connection.update')
       return { accepted: true };
     const date =

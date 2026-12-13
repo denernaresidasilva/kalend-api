@@ -1,0 +1,53 @@
+# Homologação da Secretária IA do KALEND 2.0
+
+## 13/12/2026 — Texto no WhatsApp
+
+A API reutiliza a conexão Evolution da empresa e seu webhook autentificado. O
+evento de conversa direta entra na fila PostgreSQL com escopo de empresa e
+unidade principal. A fila ignora mensagens próprias, grupos, status, mídias,
+destinos fora do escopo QA e mensagens expiradas. Ela guarda conteúdo cifrado
+durante o processamento, deduplica eventos e libera uma mensagem por conversa
+de cada vez. Um resultado incerto de envio é terminal e exige conferência
+operacional para evitar duplicidade. O estado e o direito do plano são
+reavaliados antes da interpretação e imediatamente antes do envio textual.
+
+A classificação usa o contrato do assistente, com reserva por empresa e
+ferramentas públicas limitadas a catálogo, informações, disponibilidade e
+orientação humana. O adaptador OpenAI usa um modelo fixado, tempo limite,
+contagem de tokens informada pelo provedor e custo estimado com câmbio
+operacional. A resposta é montada pela API com os dados oficiais. O código do
+Evolution 2.3.7 documenta o evento individual e o retorno de QR independente do
+envio de base64 de mídia. O preparo da conexão QA registra o novo evento no
+webhook existente e mantém os eventos de QR e conexão.
+
+- [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+- [Modelo e preços OpenAI](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+- [Evolution 2.3.7](https://github.com/EvolutionAPI/evolution-api/blob/2.3.7/src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts)
+
+### Evidência local
+
+- 131 unitários dirigidos da API passaram, incluindo o adaptador com transporte
+  simulado, o parser de mensagens e regressões de webhook Evolution.
+- PostgreSQL 16 efêmero aplicou o histórico e a migration aditiva
+  `20261213190000_assistant_whatsapp_inbox`. Passaram três ensaios dirigidos,
+  incluindo segredo e instância incorretos, duplicatas concorrentes, isolamento,
+  retorno do catálogo real em texto, contabilização e desativação após enfileirar.
+- Nenhuma chamada externa de IA nem envio de WhatsApp foi usado nos ensaios.
+
+### Critérios de homologação externa
+
+A configuração requer DEV com a empresa QA em quarentena, telefone QA
+autorizado nas allowlists existentes e conexão Evolution QA já pareada. O
+runtime precisa de `KALEND_AI_WHATSAPP_QA_ENABLED=true`,
+`KALEND_AI_OPENAI_ENABLED=true`, credencial de projeto
+`KALEND_AI_OPENAI_API_KEY` e câmbio operacional
+`KALEND_AI_USD_BRL_CENTS`. A credencial fica exclusivamente no backend. O dono
+ativo da empresa QA deve habilitar o atendimento explicitamente e o preparo da
+conexão existente deve atualizar a inscrição no webhook. Confirmar isolamento
+DEV e prova de restauração do ledger anterior no gate de release.
+
+Cenários reais ainda pendentes: resposta da instância QA, pausa após
+desativação, concorrência com transporte externo e custo da conta de teste.
+Áudio, transferência efetiva, configuração por unidade adicional, criação de
+solicitação e gestão central ainda aguardam seus lotes. Base DEV de referência:
+API `9093f04`, Web `ad1c767`. O código desta etapa ainda não tem SHA em DEV.

@@ -2381,6 +2381,7 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ aiWhatsAppInbound AiWhatsAppInbound[]
  outgoingInventoryTransfers PosInventoryTransfer[] @relation("InventoryTransferSource")
  incomingInventoryTransfers PosInventoryTransfer[] @relation("InventoryTransferTarget")
  operationalOutbox GlobalCommunicationOutbox[] @relation("UnitOutbox")
@@ -2618,4 +2619,23 @@ model CommercialEvent {
   @@unique([kind, subjectId])
   @@index([correlationId, createdAt])
   @@index([createdAt])
+}
+
+model AiWhatsAppInbound {
+ id String @id @default(uuid()) @db.Uuid
+ companyId String @db.Uuid
+ unitId String @db.Uuid
+ unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ connectionId String @db.Uuid
+ messageKey String
+ contactKey String
+ payloadEncrypted String?
+ status String @default("PENDING")
+ createdAt DateTime @default(now())
+ expiresAt DateTime
+ leaseUntil DateTime?
+ processedAt DateTime?
+ @@unique([connectionId,messageKey])
+ @@index([status,createdAt,id])
+ @@index([companyId,unitId,contactKey,createdAt,id])
 }

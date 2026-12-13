@@ -27,6 +27,7 @@ export interface AiProvider {
     maxOutputTokens: number;
     timeoutMs: number;
     allowedTools: readonly AiToolName[];
+    channel?: 'WHATSAPP';
   }): Promise<AiDecision>;
 }
 export class UnconfiguredAiProvider implements AiProvider {

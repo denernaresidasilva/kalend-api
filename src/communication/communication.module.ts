@@ -1,3 +1,5 @@
+import { WhatsAppInbox } from '../assistant/whatsapp-inbox.js';
+import { BillingModule } from '../billing/billing.module.js';
 import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import { EvolutionClient } from './evolution-client.js';
 import { EvolutionService } from './evolution.js';
@@ -228,6 +230,7 @@ export class CompanyCommunicationTemplatesController {
 }
 
 @Module({
+  imports: [BillingModule],
   controllers: [
     GlobalEvolutionController,
     CompanyEvolutionController,
@@ -244,6 +247,7 @@ export class CompanyCommunicationTemplatesController {
     CompanySettingsGuard,
     EvolutionClient,
     EvolutionService,
+    WhatsAppInbox,
     EmailService,
     SmtpTransport,
     GoogleApi,
@@ -259,6 +263,6 @@ export class CompanyCommunicationTemplatesController {
     SecretVault,
     AuthRateLimit,
   ],
-  exports: [EvolutionService, CommunicationEngine, GlobalPush, EmailService],
+  exports: [EvolutionService, WhatsAppInbox, CommunicationEngine, GlobalPush, EmailService],
 })
 export class CommunicationModule {}

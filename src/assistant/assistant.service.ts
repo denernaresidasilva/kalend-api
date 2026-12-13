@@ -13,6 +13,8 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { publicWebOrigin } from '../common/public-origin.js';
+import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EntitlementsService } from '../billing/entitlements.service.js';
@@ -359,139 +361,316 @@ export class AssistantService {
         ),
       )
       .digest('hex');
-    const reserved = await this.ops.change(
-      actor,
-      ['OWNER', 'ADMIN', 'CLIENT'],
-      async (tx) => {
-        await this.entitlements.assertFeature(
-          actor.companyId,
-          'ai_assistant',
-          tx,
-        );
-        if (actor.unitId)
-          await assertNewUnitOperation(tx, actor, this.entitlements);
-        const settings = await tx.aiAssistantSettings.findUnique({
-          where: { companyId: actor.companyId },
-        });
-        if (!settings?.enabled)
-          throw new ForbiddenException('Assistente desativado.');
-        const company = await tx.company.findUniqueOrThrow({
-          where: { id: actor.companyId },
-          select: { timezone: true },
-        });
-        const clock = wallClock(new Date(), company.timezone),
-          windows = settings.schedule as Array<{
-            weekday: number;
-            startMinute: number;
-            endMinute: number;
-          }>;
-        if (
-          windows.length &&
-          !windows.some(
-            (w) =>
-              w.weekday === clock.weekday &&
-              clock.minute >= w.startMinute &&
-              clock.minute < w.endMinute,
-          )
-        )
-          throw new ServiceUnavailableException('AI_OUTSIDE_BUSINESS_HOURS');
-        const old = await tx.aiToolAudit.findUnique({
-          where: {
-            companyId_requestKey: {
-              companyId: actor.companyId,
-              requestKey: key,
-            },
-          },
-        });
-        if (old) {
-          if (
-            old.unitId !== (actor.unitId ?? null) ||
-            old.requestHash !== requestHash
-          )
-            throw new ConflictException('Chave já utilizada.');
-          return { row: old, settings, existing: true };
-        }
-        const upper = this.provider.upperBoundCostCents();
-        if (upper === null || !Number.isSafeInteger(upper) || upper < 0)
-          throw new ServiceUnavailableException('AI_COST_BOUND_REQUIRED');
-        const from = new Date(Date.now() - 86400000),
-          month = new Date();
-        month.setUTCDate(1);
-        month.setUTCHours(0, 0, 0, 0);
-        const daily = await tx.aiToolAudit.count({
-          where: {
-            companyId: actor.companyId,
-            provider: { not: 'TOOL_PROBE' },
-            createdAt: { gte: from },
-          },
-        });
-        if (daily >= settings.maxMessagesPerDay)
-          throw new ForbiddenException('AI_MESSAGE_LIMIT');
-        const aggregate = await tx.aiToolAudit.aggregate({
-          where: {
-            companyId: actor.companyId,
-            provider: { not: 'TOOL_PROBE' },
-            createdAt: { gte: month },
-          },
-          _sum: { reservedCents: true },
-        });
-        if (
-          (aggregate._sum.reservedCents ?? 0) + upper >
-          settings.maxEstimatedCostCents
-        )
-          throw new ForbiddenException('AI_COST_LIMIT');
-        const count = await tx.aiToolAudit.count({
-          where: {
-            companyId: actor.companyId,
-            provider: { not: 'TOOL_PROBE' },
-            createdAt: { gte: month },
-          },
-        });
-        const sends = await tx.globalCommunicationDelivery.count({
-          where: {
-            outbox: { companyId: actor.companyId },
-            createdAt: { gte: month },
-          },
-        });
-        await this.entitlements.assertLimit(
-          tx,
-          actor.companyId,
-          'messages',
-          count + sends,
-        );
-        const row = await tx.aiToolAudit.create({
-          data: {
-            companyId: actor.companyId,
-            ...unitScope(actor),
-            actorId: actor.userId,
-            tool: 'CLASSIFY',
-            status: 'RESERVED',
-            provider: this.provider.id,
-            requestKey: key,
-            requestHash,
-            reservedCents: upper,
-          },
-        });
-        return { row, settings, existing: false };
+    return this.classify(
+      {
+        companyId: actor.companyId,
+        unitId: actor.unitId ?? null,
+        auditActorId: actor.userId,
       },
+      key,
+      message,
+      requestHash,
+      AI_TOOLS,
+      (work) =>
+        this.ops.change(actor, ['OWNER', 'ADMIN', 'CLIENT'], async (tx) => {
+          if (actor.unitId)
+            await assertNewUnitOperation(tx, actor, this.entitlements);
+          return work(tx);
+        }),
+      (tool) => this.tools(actor, tool, false),
     );
+  }
+
+  async interpretWhatsApp(
+    scope: { companyId: string; unitId: string; id: string },
+    raw: string,
+  ) {
+    if (!this.provider.available())
+      throw new ServiceUnavailableException('AI_PROVIDER_NOT_CONFIGURED');
+    const message = string(raw, 'message', 2000);
+    return this.classify(
+      { companyId: scope.companyId, unitId: null, auditActorId: scope.id },
+      scope.id,
+      message,
+      createHash('sha256').update(scope.id).digest('hex'),
+      ['catalog', 'business_info', 'availability', 'handoff'],
+      (work) =>
+        withBillingConflictRetry(() =>
+          this.db.$transaction(
+            async (tx) => {
+              await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scope.companyId + ':operations'}, 0))::text`;
+              await this.assertWhatsAppActive(scope, tx);
+              return work(tx);
+            },
+            { isolationLevel: 'Serializable', timeout: 10000 },
+          ),
+        ),
+      (decision) => this.whatsAppReply(scope, decision),
+      'WHATSAPP',
+    );
+  }
+
+  async assertWhatsAppActive(
+    scope: { companyId: string; unitId: string },
+    tx: Prisma.TransactionClient = this.db,
+  ) {
+    if (!this.provider.available())
+      throw new ServiceUnavailableException('AI_PROVIDER_NOT_CONFIGURED');
+    await this.entitlements.assertFeature(scope.companyId, 'ai_assistant', tx);
+    const unit = await tx.businessUnit.findFirst({
+      where: {
+        id: scope.unitId,
+        companyId: scope.companyId,
+        active: true,
+        isDefault: true,
+        activatedAt: { not: null },
+        archivedAt: null,
+        company: { isActive: true, administrativeStatus: 'ACTIVE' },
+      },
+      select: {
+        company: { select: { name: true, slug: true, timezone: true } },
+      },
+    });
+    const settings = await tx.aiAssistantSettings.findUnique({
+      where: { companyId: scope.companyId },
+    });
+    if (!unit || !settings?.enabled)
+      throw new ForbiddenException('AI_WHATSAPP_INACTIVE');
+    this.assertHours(settings.schedule, unit.company.timezone);
+    return { company: unit.company, settings };
+  }
+
+  private assertHours(schedule: Prisma.JsonValue, timezone: string) {
+    const clock = wallClock(new Date(), timezone);
+    const windows = schedule as Array<{
+      weekday: number;
+      startMinute: number;
+      endMinute: number;
+    }>;
+    if (
+      windows.length &&
+      !windows.some(
+        (window) =>
+          window.weekday === clock.weekday &&
+          window.startMinute <= clock.minute &&
+          clock.minute < window.endMinute,
+      )
+    )
+      throw new ServiceUnavailableException('AI_OUTSIDE_BUSINESS_HOURS');
+  }
+
+  private async whatsAppReply(
+    scope: { companyId: string; unitId: string },
+    decision: { tool: AiToolName; arguments: unknown },
+  ) {
+    const { company, settings } = await this.assertWhatsAppActive(scope);
+    if (decision.tool === 'handoff') {
+      object(decision.arguments, []);
+      return 'Para continuar, peça ajuda à equipe do estabelecimento por este WhatsApp.';
+    }
+    if (decision.tool === 'business_info') {
+      object(decision.arguments, []);
+      return (
+        settings.businessInfo ||
+        'A equipe pode informar as políticas e os detalhes do estabelecimento.'
+      );
+    }
+    const catalog = await this.bookings.catalog(company.slug);
+    const bookingUrl = () =>
+      new URL('/agendar/' + encodeURIComponent(company.slug), publicWebOrigin())
+        .href;
+    if (decision.tool === 'catalog') {
+      object(decision.arguments, []);
+      const currency = new Intl.NumberFormat('pt-BR', {
+        style: 'currency',
+        currency: 'BRL',
+      });
+      const rows = catalog.services
+        .slice(0, 10)
+        .map(
+          (service) =>
+            `• ${service.name} — ${currency.format(service.priceCents / 100)} (${service.durationMinutes} min)`,
+        );
+      return rows.length
+        ? [settings.welcome, ...rows, 'Qual serviço e data você prefere?'].join(
+            '\n',
+          )
+        : 'A equipe pode informar quais serviços estão disponíveis no momento.';
+    }
+    if (decision.tool !== 'availability')
+      throw new ForbiddenException('AI_WHATSAPP_TOOL_FORBIDDEN');
+    const args = object(decision.arguments, ['serviceName', 'date']);
+    const serviceName = string(
+      args.serviceName,
+      'serviceName',
+      160,
+    ).toLocaleLowerCase('pt-BR');
+    const service = catalog.services.filter(
+      (row) => row.name.toLocaleLowerCase('pt-BR') === serviceName,
+    );
+    if (service.length !== 1)
+      return 'Qual é o nome do serviço? Assim posso consultar os horários certos.';
+    const date = string(args.date, 'date', 10);
+    const { professionals } = await this.bookings.availability(
+      company.slug,
+      service[0].id,
+      date,
+    );
+    const time = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: company.timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const rows = professionals
+      .filter((person) => person.slots.length)
+      .slice(0, 5)
+      .map(
+        (person) =>
+          `• ${person.name}: ${person.slots
+            .slice(0, 5)
+            .map((slot) => time.format(new Date(slot)))
+            .join(', ')}`,
+      );
+    return rows.length
+      ? [
+          `Horários para ${service[0].name} em ${date.split('-').reverse().join('/')}:`,
+          ...rows,
+          'Consulte e envie sua solicitação em ' +
+            bookingUrl() +
+            '. Ela aguarda confirmação da equipe.',
+        ].join('\n')
+      : 'Não encontrei horários para esse serviço nessa data. Tem outro dia de preferência?';
+  }
+
+  private async classify<T>(
+    scope: { companyId: string; unitId: string | null; auditActorId: string },
+    key: string,
+    message: string,
+    requestHash: string,
+    allowedTools: readonly AiToolName[],
+    transaction: <U>(
+      work: (tx: Prisma.TransactionClient) => Promise<U>,
+    ) => Promise<U>,
+    execute: (decision: { tool: AiToolName; arguments: unknown }) => Promise<T>,
+    channel?: 'WHATSAPP',
+  ) {
+    const reserved = await transaction(async (tx) => {
+      await this.entitlements.assertFeature(
+        scope.companyId,
+        'ai_assistant',
+        tx,
+      );
+      const settings = await tx.aiAssistantSettings.findUnique({
+        where: { companyId: scope.companyId },
+      });
+      if (!settings?.enabled)
+        throw new ForbiddenException('Assistente desativado.');
+      const company = await tx.company.findUniqueOrThrow({
+        where: { id: scope.companyId },
+        select: { timezone: true },
+      });
+      this.assertHours(settings.schedule, company.timezone);
+      const old = await tx.aiToolAudit.findUnique({
+        where: {
+          companyId_requestKey: {
+            companyId: scope.companyId,
+            requestKey: key,
+          },
+        },
+      });
+      if (old) {
+        if (old.unitId !== scope.unitId || old.requestHash !== requestHash)
+          throw new ConflictException('Chave já utilizada.');
+        return { row: old, settings, existing: true };
+      }
+      const upper = this.provider.upperBoundCostCents();
+      if (upper === null || !Number.isSafeInteger(upper) || upper < 0)
+        throw new ServiceUnavailableException('AI_COST_BOUND_REQUIRED');
+      const from = new Date(Date.now() - 86400000),
+        month = new Date();
+      month.setUTCDate(1);
+      month.setUTCHours(0, 0, 0, 0);
+      const daily = await tx.aiToolAudit.count({
+        where: {
+          companyId: scope.companyId,
+          provider: { not: 'TOOL_PROBE' },
+          createdAt: { gte: from },
+        },
+      });
+      if (daily >= settings.maxMessagesPerDay)
+        throw new ForbiddenException('AI_MESSAGE_LIMIT');
+      const aggregate = await tx.aiToolAudit.aggregate({
+        where: {
+          companyId: scope.companyId,
+          provider: { not: 'TOOL_PROBE' },
+          createdAt: { gte: month },
+        },
+        _sum: { reservedCents: true },
+      });
+      if (
+        (aggregate._sum.reservedCents ?? 0) + upper >
+        settings.maxEstimatedCostCents
+      )
+        throw new ForbiddenException('AI_COST_LIMIT');
+      const count = await tx.aiToolAudit.count({
+        where: {
+          companyId: scope.companyId,
+          provider: { not: 'TOOL_PROBE' },
+          createdAt: { gte: month },
+        },
+      });
+      const sends = await tx.globalCommunicationDelivery.count({
+        where: {
+          outbox: { companyId: scope.companyId },
+          createdAt: { gte: month },
+        },
+      });
+      await this.entitlements.assertLimit(
+        tx,
+        scope.companyId,
+        'messages',
+        count + sends,
+      );
+      const row = await tx.aiToolAudit.create({
+        data: {
+          companyId: scope.companyId,
+          unitId: scope.unitId,
+          actorId: scope.auditActorId,
+          tool: 'CLASSIFY',
+          status: 'RESERVED',
+          provider: this.provider.id,
+          requestKey: key,
+          requestHash,
+          reservedCents: upper,
+        },
+      });
+      return { row, settings, existing: false };
+    });
     if (reserved.existing) {
       if (reserved.row.status !== 'OK' || !reserved.row.decision)
         throw new ConflictException(
           'Processamento pendente ou incerto; não repetido para evitar custo duplicado.',
         );
-      return this.tools(actor, reserved.row.decision, false);
+      const decision = this.validateTool(reserved.row.decision);
+      if (!allowedTools.includes(decision.tool)) throw new ForbiddenException();
+      return execute({ tool: decision.tool, arguments: decision.args });
     }
     try {
       const decision = await boundedAiDecision(this.provider, {
-        instructions: AI_POLICY,
+        instructions:
+          channel === 'WHATSAPP'
+            ? AI_POLICY +
+              ' Em conversa comercial, use catalog para saudações ou perguntas sobre serviços. Use availability apenas com nome do serviço e data explícita no formato AAAA-MM-DD.'
+            : AI_POLICY,
         untrustedMessage: message,
         maxInputTokens: reserved.settings.maxInputTokens,
         maxOutputTokens: reserved.settings.maxOutputTokens,
         timeoutMs: 12000,
-        allowedTools: AI_TOOLS,
+        allowedTools,
+        channel,
       });
       this.validateTool({ tool: decision.tool, arguments: decision.arguments });
+      if (!allowedTools.includes(decision.tool)) throw new ForbiddenException();
       integer(
         decision.usage.inputTokens,
         'inputTokens',
@@ -515,7 +694,10 @@ export class AssistantService {
         tool: decision.tool,
         arguments: decision.arguments,
       } as Prisma.InputJsonObject;
-      const result = await this.tools(actor, safe, false);
+      const result = await execute({
+        tool: decision.tool,
+        arguments: decision.arguments,
+      });
       await this.db.aiToolAudit.update({
         where: { id: reserved.row.id },
         data: {

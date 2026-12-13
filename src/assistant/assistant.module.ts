@@ -19,7 +19,10 @@ import { ProductAccessGuard } from '../billing/product-access.guard.js';
 import { AuthRateLimit } from '../auth/auth-rate-limit.service.js';
 import type { AuthRequest } from '../auth/auth.types.js';
 import { AssistantService } from './assistant.service.js';
-import { AI_PROVIDER, UnconfiguredAiProvider } from './provider.js';
+import { AI_PROVIDER } from './provider.js';
+import { OpenAiProvider } from './openai-provider.js';
+import { CommunicationModule } from '../communication/communication.module.js';
+import { WhatsAppWorker } from './whatsapp-worker.js';
 @Controller('assistant')
 @UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
 export class AssistantController {
@@ -58,11 +61,13 @@ export class AssistantController {
     OperationsModule,
     BookingsModule,
     UnitsModule,
+    CommunicationModule,
   ],
   controllers: [AssistantController],
   providers: [
     AssistantService,
-    { provide: AI_PROVIDER, useClass: UnconfiguredAiProvider },
+    { provide: AI_PROVIDER, useClass: OpenAiProvider },
+    WhatsAppWorker,
   ],
 })
 export class AssistantModule {}

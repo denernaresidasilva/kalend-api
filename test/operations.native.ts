@@ -1049,3 +1049,74 @@ it('rebuilds manual settlement history left by a legacy sale and refund exactly 
   ]);
   expect(await db.posReceipt.findUnique({ where: { id: missing.receipt.id } })).not.toBeNull();
 });
+
+import { EvolutionService, evolutionInstanceName } from '../src/communication/evolution.js';
+import { EvolutionWebhookController } from '../src/communication/evolution.controller.js';
+import { WhatsAppInbox } from '../src/assistant/whatsapp-inbox.js';
+import { WhatsAppWorker } from '../src/assistant/whatsapp-worker.js';
+
+it('authenticates Evolution text, deduplicates deliveries, serializes conversation and sends canonical text', async () => {
+  await aiPlan();
+  const provider: AiProvider = {
+    id: 'QA_CONTROLLED', available: () => true, upperBoundCostCents: () => 3,
+    decide: vi.fn(async () => ({
+      tool: 'catalog' as const, arguments: {},
+      usage: { inputTokens: 10, outputTokens: 10, estimatedCostCents: 2 },
+    })),
+  };
+  const ai = assistant(provider);
+  const vault = new SecretVault();
+  vi.stubEnv('GATEWAY_ENCRYPTION_KEY', 'ab'.repeat(32));
+  vi.stubEnv('DATABASE_URL', 'postgresql://test@localhost/kalend_dev');
+  vi.stubEnv('EVOLUTION_WEBHOOK_BASE_URL', 'https://api-dev.kalend.tech');
+  vi.stubEnv('EVOLUTION_ENVIRONMENT', 'DEV');
+  vi.stubEnv('EVOLUTION_BASE_URL', 'https://evolution-dev.kalend.tech');
+  vi.stubEnv('EVOLUTION_API_KEY', 'qa-fake-key');
+  vi.stubEnv('QA_COMMUNICATION_ENABLED', 'true');
+  vi.stubEnv('QA_COMMUNICATION_COMPANY_IDS', a.id);
+  vi.stubEnv('QA_COMMUNICATION_QUARANTINED_COMPANY_IDS', a.id);
+  vi.stubEnv('QA_COMMUNICATION_PHONE_ALLOWLIST', '+5511999990001');
+  vi.stubEnv('KALEND_AI_WHATSAPP_QA_ENABLED', 'true');
+  try {
+    await ai.settings(actor(), aiSettings({ enabled: true }));
+    const id = randomUUID(), token = 'a'.repeat(64);
+    await db.evolutionConnection.create({ data: {
+      id, companyId: a.id, instanceName: evolutionInstanceName(a.id, 'DEV'),
+      webhookSecretEncrypted: vault.encrypt(token, 'evolution:' + id),
+      status: 'CONNECTED', prepared: true, environment: 'DEV', phone: '+5511999990002', profileName: 'QA',
+    } });
+    const inbox = new WhatsAppInbox(db as never, vault, new EntitlementsService(db as never));
+    const sendTextMessage = vi.fn().mockResolvedValue({ id: 'QA-accepted' });
+    const remote = { sendTextMessage, fetchConnectionState: vi.fn().mockResolvedValue({ instance: { state: 'open' } }) };
+    const evolution = new EvolutionService(db as never, remote as never, vault, inbox);
+    const webhook = new EvolutionWebhookController(evolution);
+    const body = {
+      event: 'messages.upsert', instance: evolutionInstanceName(a.id, 'DEV'),
+      data: { key: { fromMe: false, remoteJid: '5511999990001@s.whatsapp.net', id: 'first' },
+        messageType: 'conversation', message: { conversation: 'Quais são os serviços?' },
+        messageTimestamp: Math.floor(Date.now() / 1000) },
+    };
+    await expect(webhook.receive(id, 'f'.repeat(64), body)).rejects.toThrow('Webhook inválido');
+    await expect(webhook.receive(id, token, { ...body, instance: evolutionInstanceName(b.id, 'DEV') })).rejects.toThrow('Webhook inválido');
+    await Promise.all([webhook.receive(id, token, body), webhook.receive(id, token, body)]);
+    expect(await db.aiWhatsAppInbound.count()).toBe(1);
+    const pending = await db.aiWhatsAppInbound.findFirstOrThrow();
+    expect(pending.payloadEncrypted).not.toContain('serviços');
+    const worker = new WhatsAppWorker(inbox, ai, evolution);
+    await Promise.all([worker.processNext(), worker.processNext()]);
+    expect(provider.decide).toHaveBeenCalledTimes(1);
+    expect(sendTextMessage).toHaveBeenCalledExactlyOnceWith(body.instance, '5511999990001', expect.stringContaining(a.service.name));
+    expect(await db.aiWhatsAppInbound.findFirst()).toMatchObject({ status: 'REPLIED', payloadEncrypted: null });
+    expect(await db.aiToolAudit.findFirst({ where: { provider: provider.id } })).toMatchObject({
+      companyId: a.id, unitId: null, inputTokens: 10, outputTokens: 10, estimatedCostCents: 2,
+    });
+    const second = { ...body, data: { ...body.data, key: { ...body.data.key, id: 'second' } } };
+    await webhook.receive(id, token, second);
+    await ai.settings(actor(), aiSettings({ enabled: false }));
+    await worker.processNext();
+    expect(await db.aiWhatsAppInbound.count({ where: { status: 'SUPPRESSED' } })).toBe(1);
+    expect(sendTextMessage).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

@@ -188,15 +188,15 @@ export class EvolutionClient {
       'DELETE',
     );
   }
-  setWebhook(name: string, url: string, token: string) {
+  setWebhook(name: string, url: string, token: string, inboundText = false) {
     return this.request(`/webhook/set/${encodeURIComponent(name)}`, 'POST', {
       webhook: {
         enabled: true,
         url,
         headers: { 'x-kalend-evolution-token': token },
         byEvents: false,
-        base64: true,
-        events: ['QRCODE_UPDATED', 'CONNECTION_UPDATE'],
+        base64: !inboundText,
+        events: ['QRCODE_UPDATED', 'CONNECTION_UPDATE', ...(inboundText ? ['MESSAGES_UPSERT'] : [])],
       },
     });
   }
