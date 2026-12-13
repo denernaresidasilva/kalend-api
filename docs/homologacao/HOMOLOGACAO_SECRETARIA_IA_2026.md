@@ -51,3 +51,17 @@ desativação, concorrência com transporte externo e custo da conta de teste.
 Áudio, transferência efetiva, configuração por unidade adicional, criação de
 solicitação e gestão central ainda aguardam seus lotes. Base DEV de referência:
 API `9093f04`, Web `ad1c767`. O código desta etapa ainda não tem SHA em DEV.
+
+## Treinamento e catálogo
+
+O treinamento padrão tem versão registrada. A proprietária pode editar
+preferências por unidade e restaurar o padrão. As preferências seguem como dados
+da empresa para a classificação, com as regras internas em mensagem de
+sistema. Serviços e produtos têm publicação explícita de conhecimento para IA,
+campos estruturados e FAQ. O catálogo operacional continua fornecendo os preços
+e a agenda continua fornecendo disponibilidade. A edição dos campos do catálogo
+compartilhado usa o contexto da unidade principal.
+
+O ensaio em PostgreSQL 16 verificou configuração padrão, restauração, recusa
+entre empresas, resposta da FAQ e leitura do preço alterado após a edição
+do conhecimento. O Web passou na verificação TypeScript.

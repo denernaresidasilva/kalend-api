@@ -198,6 +198,7 @@ model Membership {
 // Tenant-owned operational catalog. Every business record carries companyId;
 // composite foreign keys below prevent cross-company references at the DB layer.
 model Service {
+ aiKnowledge Json?
  unitLinks UnitService[]
  resourceLinks ServiceResourceLink[]
  materials PosServiceMaterial[]
@@ -1131,6 +1132,7 @@ model PosCashSession {
   @@index([companyId, openedAt])
 }
 model PosProduct {
+ aiKnowledge Json?
  inventoryTransfers PosInventoryTransfer[]
  stockManaged Boolean @default(false)
  stockMilli Int @default(0)
@@ -2381,6 +2383,7 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ aiAssistantTraining AiAssistantTraining[]
  aiWhatsAppInbound AiWhatsAppInbound[]
  outgoingInventoryTransfers PosInventoryTransfer[] @relation("InventoryTransferSource")
  incomingInventoryTransfers PosInventoryTransfer[] @relation("InventoryTransferTarget")
@@ -2638,4 +2641,13 @@ model AiWhatsAppInbound {
  @@unique([connectionId,messageKey])
  @@index([status,createdAt,id])
  @@index([companyId,unitId,contactKey,createdAt,id])
+}
+
+model AiAssistantTraining {
+ unitId String @id @db.Uuid
+ companyId String @db.Uuid
+ unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ version String
+ preferences Json
+ updatedAt DateTime @updatedAt
 }

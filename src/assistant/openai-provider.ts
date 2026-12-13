@@ -11,6 +11,11 @@ const price = {
   outputMicroUsd: 4.5,
 };
 const descriptions: Record<AiToolName, string> = {
+  greeting:
+    'Cumprimente ou pergunte como ajudar quando a pessoa ainda não formulou um pedido.',
+  knowledge:
+    'Consulte informações do serviço ou produto citado e perguntas frequentes.',
+
   catalog:
     'Liste serviços e valores reais ou responda a uma saudação com opções.',
   availability: 'Consulte horários quando o cliente informar serviço e data.',
@@ -24,13 +29,15 @@ const descriptions: Record<AiToolName, string> = {
 
 function parameters(name: AiToolName, whatsapp: boolean) {
   const fields =
-    name === 'availability'
-      ? whatsapp
-        ? ['serviceName', 'date']
-        : ['serviceId', 'date', 'professionalId']
-      : name === 'prepare_request'
-        ? ['serviceId', 'professionalId', 'date', 'startsAt']
-        : [];
+    name === 'knowledge'
+      ? ['itemName', 'question']
+      : name === 'availability'
+        ? whatsapp
+          ? ['serviceName', 'date']
+          : ['serviceId', 'date', 'professionalId']
+        : name === 'prepare_request'
+          ? ['serviceId', 'professionalId', 'date', 'startsAt']
+          : [];
   return {
     type: 'object',
     properties: Object.fromEntries(
@@ -106,7 +113,15 @@ export class OpenAiProvider implements AiProvider {
     }));
     const messages = [
       { role: 'system', content: input.instructions },
-      { role: 'user', content: input.untrustedMessage },
+      {
+        role: 'user',
+        content: input.untrustedContext
+          ? JSON.stringify({
+              preferences: input.untrustedContext,
+              message: input.untrustedMessage,
+            })
+          : input.untrustedMessage,
+      },
     ];
     // A byte-based ceiling leaves room for framing and tool-schema tokens.
     if (

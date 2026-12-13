@@ -13,6 +13,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import {
+  knowledgeText,
+  PROFESSIONAL_TRAINING,
+  trainingPreferences,
+} from './training.js';
 import { publicWebOrigin } from '../common/public-origin.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import type { Prisma } from '@prisma/client';
@@ -186,9 +191,12 @@ export class AssistantService {
         'Ferramentas são verificadas localmente; conversas WhatsApp e atribuição aguardam integração remota. Custos ausentes não representam custo zero.',
     };
   }
-  private validateTool(input: unknown) {
+  private validateTool(
+    input: unknown,
+    allowed: readonly AiToolName[] = AI_TOOLS,
+  ) {
     const b = object(input, ['tool', 'arguments']);
-    if (!AI_TOOLS.includes(b.tool as AiToolName))
+    if (!allowed.includes(b.tool as AiToolName))
       throw new BadRequestException('Ferramenta não permitida.');
     return { tool: b.tool as AiToolName, args: b.arguments ?? {} };
   }
@@ -388,12 +396,23 @@ export class AssistantService {
     if (!this.provider.available())
       throw new ServiceUnavailableException('AI_PROVIDER_NOT_CONFIGURED');
     const message = string(raw, 'message', 2000);
+    const training = await this.db.aiAssistantTraining.findUnique({
+      where: { unitId: scope.unitId, companyId: scope.companyId },
+    });
+    const preferences = trainingPreferences(training?.preferences);
     return this.classify(
       { companyId: scope.companyId, unitId: null, auditActorId: scope.id },
       scope.id,
       message,
       createHash('sha256').update(scope.id).digest('hex'),
-      ['catalog', 'business_info', 'availability', 'handoff'],
+      [
+        'greeting',
+        'catalog',
+        'knowledge',
+        'business_info',
+        'availability',
+        'handoff',
+      ],
       (work) =>
         withBillingConflictRetry(() =>
           this.db.$transaction(
@@ -407,6 +426,7 @@ export class AssistantService {
         ),
       (decision) => this.whatsAppReply(scope, decision),
       'WHATSAPP',
+      training ? JSON.stringify(preferences) : undefined,
     );
   }
 
@@ -464,6 +484,20 @@ export class AssistantService {
     decision: { tool: AiToolName; arguments: unknown },
   ) {
     const { company, settings } = await this.assertWhatsAppActive(scope);
+    if (decision.tool === 'greeting') {
+      object(decision.arguments, []);
+      const saved = await this.db.aiAssistantTraining.findUnique({
+        where: { unitId: scope.unitId, companyId: scope.companyId },
+      });
+      const training = trainingPreferences(saved?.preferences);
+      return [
+        training.emojis ? '👋' : '',
+        training.welcome,
+        `Sou ${training.name}, assistente de ${company.name}.`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+    }
     if (decision.tool === 'handoff') {
       object(decision.arguments, []);
       return 'Para continuar, peça ajuda à equipe do estabelecimento por este WhatsApp.';
@@ -479,6 +513,49 @@ export class AssistantService {
     const bookingUrl = () =>
       new URL('/agendar/' + encodeURIComponent(company.slug), publicWebOrigin())
         .href;
+    if (decision.tool === 'knowledge') {
+      const args = object(decision.arguments, ['itemName', 'question']);
+      const name = string(args.itemName, 'itemName', 180);
+      const question =
+        args.question === '' ? '' : string(args.question, 'question', 240);
+      const where = {
+        companyId: scope.companyId,
+        active: true,
+        name: { equals: name, mode: 'insensitive' as const },
+        aiKnowledge: { path: ['visible'], equals: true },
+      };
+      const selection = {
+        name: true,
+        aiKnowledge: true,
+        priceCents: true,
+      } as const;
+      const [services, products] = await Promise.all([
+        this.db.service.findMany({
+          where: {
+            ...where,
+            public: true,
+            id: { in: catalog.services.map((service) => service.id) },
+          },
+          select: selection,
+          take: 2,
+        }),
+        this.db.posProduct.findMany({ where, select: selection, take: 2 }),
+      ]);
+      const matches = [...services, ...products];
+      if (matches.length !== 1)
+        return 'Pode confirmar o nome do serviço ou produto para eu consultar as informações certas?';
+      const item = matches[0];
+      const price = new Intl.NumberFormat('pt-BR', {
+        style: 'currency',
+        currency: 'BRL',
+      }).format(item.priceCents / 100);
+      return [
+        knowledgeText(item.name, item.aiKnowledge, question),
+        `Preço atual: ${price}.`,
+      ]
+        .join('\n')
+        .slice(0, 4000);
+    }
     if (decision.tool === 'catalog') {
       object(decision.arguments, []);
       const currency = new Intl.NumberFormat('pt-BR', {
@@ -553,6 +630,7 @@ export class AssistantService {
     ) => Promise<U>,
     execute: (decision: { tool: AiToolName; arguments: unknown }) => Promise<T>,
     channel?: 'WHATSAPP',
+    untrustedContext?: string,
   ) {
     const reserved = await transaction(async (tx) => {
       await this.entitlements.assertFeature(
@@ -651,7 +729,7 @@ export class AssistantService {
         throw new ConflictException(
           'Processamento pendente ou incerto; não repetido para evitar custo duplicado.',
         );
-      const decision = this.validateTool(reserved.row.decision);
+      const decision = this.validateTool(reserved.row.decision, allowedTools);
       if (!allowedTools.includes(decision.tool)) throw new ForbiddenException();
       return execute({ tool: decision.tool, arguments: decision.args });
     }
@@ -660,7 +738,9 @@ export class AssistantService {
         instructions:
           channel === 'WHATSAPP'
             ? AI_POLICY +
-              ' Em conversa comercial, use catalog para saudações ou perguntas sobre serviços. Use availability apenas com nome do serviço e data explícita no formato AAAA-MM-DD.'
+              ' ' +
+              PROFESSIONAL_TRAINING +
+              ' Use greeting para saudações. Use availability apenas com nome do serviço e data explícita no formato AAAA-MM-DD. Para knowledge, preserve a pergunta da pessoa quando houver.'
             : AI_POLICY,
         untrustedMessage: message,
         maxInputTokens: reserved.settings.maxInputTokens,
@@ -668,8 +748,12 @@ export class AssistantService {
         timeoutMs: 12000,
         allowedTools,
         channel,
+        untrustedContext,
       });
-      this.validateTool({ tool: decision.tool, arguments: decision.arguments });
+      this.validateTool(
+        { tool: decision.tool, arguments: decision.arguments },
+        allowedTools,
+      );
       if (!allowedTools.includes(decision.tool)) throw new ForbiddenException();
       integer(
         decision.usage.inputTokens,

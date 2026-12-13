@@ -1,6 +1,8 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 export const AI_PROVIDER = Symbol('AI_PROVIDER');
 export type AiToolName =
+  | 'greeting'
+  | 'knowledge'
   | 'catalog'
   | 'availability'
   | 'business_info'
@@ -28,6 +30,7 @@ export interface AiProvider {
     timeoutMs: number;
     allowedTools: readonly AiToolName[];
     channel?: 'WHATSAPP';
+    untrustedContext?: string;
   }): Promise<AiDecision>;
 }
 export class UnconfiguredAiProvider implements AiProvider {

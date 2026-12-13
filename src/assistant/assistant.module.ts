@@ -7,6 +7,9 @@ import {
   Inject,
   Module,
   Post,
+  Put,
+  Query,
+  Param,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -22,6 +25,7 @@ import { AssistantService } from './assistant.service.js';
 import { AI_PROVIDER } from './provider.js';
 import { OpenAiProvider } from './openai-provider.js';
 import { CommunicationModule } from '../communication/communication.module.js';
+import { AssistantTrainingService } from './training.js';
 import { WhatsAppWorker } from './whatsapp-worker.js';
 @Controller('assistant')
 @UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
@@ -29,6 +33,8 @@ export class AssistantController {
   constructor(
     @Inject(AssistantService) private readonly service: AssistantService,
     @Inject(AuthRateLimit) private readonly rate: AuthRateLimit,
+    @Inject(AssistantTrainingService)
+    private readonly training: AssistantTrainingService,
   ) {}
   @Get('settings') @TenantRoles('OWNER', 'ADMIN') settings(
     @Req() r: AuthRequest,
@@ -40,6 +46,31 @@ export class AssistantController {
     @Body() b: unknown,
   ) {
     return this.service.settings(operator(r), b);
+  }
+  @Get('training') @TenantRoles('OWNER', 'ADMIN') getTraining(
+    @Req() r: AuthRequest,
+  ) {
+    return this.training.get(operator(r));
+  }
+  @Put('training') @TenantRoles('OWNER') saveTraining(
+    @Req() r: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return this.training.save(operator(r), body);
+  }
+  @Get('knowledge') @TenantRoles('OWNER', 'ADMIN') listKnowledge(
+    @Req() r: AuthRequest,
+    @Query('q') query = '',
+  ) {
+    return this.training.catalog(operator(r), query);
+  }
+  @Put('knowledge/:kind/:id') @TenantRoles('OWNER') saveKnowledge(
+    @Req() r: AuthRequest,
+    @Param('kind') kind: string,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    return this.training.updateKnowledge(operator(r), kind, id, body);
   }
   @Get('dashboard') @TenantRoles('OWNER', 'ADMIN') dashboard(
     @Req() r: AuthRequest,
@@ -66,6 +97,7 @@ export class AssistantController {
   controllers: [AssistantController],
   providers: [
     AssistantService,
+    AssistantTrainingService,
     { provide: AI_PROVIDER, useClass: OpenAiProvider },
     WhatsAppWorker,
   ],

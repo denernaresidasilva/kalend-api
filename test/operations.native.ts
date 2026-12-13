@@ -1120,3 +1120,36 @@ it('authenticates Evolution text, deduplicates deliveries, serializes conversati
     vi.unstubAllEnvs();
   }
 });
+
+import { AssistantTrainingService, DEFAULT_TRAINING, TRAINING_VERSION } from '../src/assistant/training.js';
+
+it('keeps training and visibility scoped and builds grounded answers from live catalog data', async () => {
+  await aiPlan();
+  const training = new AssistantTrainingService(db as never, ops, new EntitlementsService(db as never));
+  expect(await training.get(actor())).toMatchObject({ version: TRAINING_VERSION, customized: false });
+  await training.save(actor(), { ...DEFAULT_TRAINING, name: 'Clara QA' });
+  expect(await training.get(actor())).toMatchObject({ customized: true, preferences: { name: 'Clara QA' } });
+  await expect(training.get(actor(b))).rejects.toThrow();
+  const product = await db.posProduct.create({ data: { companyId: a.id, name: 'Produto QA', priceCents: 2100 } });
+  const foreign = await db.posProduct.create({ data: { companyId: b.id, name: 'Produto B', priceCents: 9900 } });
+  const knowledge = {
+    description: 'Produto de cuidados', benefits: '', characteristics: '', care: '', restrictions: '',
+    important: '', visible: true, faqs: [{ question: 'Como usar?', answer: 'Siga as instruções da embalagem.' }],
+  };
+  await expect(training.updateKnowledge(actor(), 'product', foreign.id, knowledge)).rejects.toThrow();
+  await training.updateKnowledge(actor(), 'product', product.id, knowledge);
+  const provider: AiProvider = {
+    id: 'QA_KNOWLEDGE', available: () => true, upperBoundCostCents: () => 3,
+    decide: async () => ({ tool: 'knowledge', arguments: { itemName: product.name, question: 'Como usar?' },
+      usage: { inputTokens: 10, outputTokens: 10, estimatedCostCents: 1 } }),
+  };
+  const ai = assistant(provider);
+  await ai.settings(actor(), aiSettings({ enabled: true }));
+  await db.posProduct.update({ where: { id: product.id }, data: { priceCents: 2300 } });
+  const unit = await db.businessUnit.findFirstOrThrow({ where: { companyId: a.id, isDefault: true } });
+  const reply = await ai.interpretWhatsApp({ id: randomUUID(), companyId: a.id, unitId: unit.id }, 'Como usar?');
+  expect(reply).toContain('Siga as instruções da embalagem.');
+  expect(reply).toContain('23,00');
+  await training.save(actor(), { restore: true });
+  expect(await training.get(actor())).toMatchObject({ customized: false, preferences: DEFAULT_TRAINING });
+});
