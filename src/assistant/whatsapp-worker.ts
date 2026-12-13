@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { EvolutionService } from '../communication/evolution.js';
 import { EvolutionFailure } from '../communication/evolution-client.js';
+import { WhatsAppTranscription } from './whatsapp-transcription.js';
 import { AssistantService } from './assistant.service.js';
 import { assistantWhatsAppQa, WhatsAppInbox } from './whatsapp-inbox.js';
 
@@ -21,6 +22,8 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
     @Inject(WhatsAppInbox) private readonly inbox: WhatsAppInbox,
     @Inject(AssistantService) private readonly assistant: AssistantService,
     @Inject(EvolutionService) private readonly evolution: EvolutionService,
+    @Inject(WhatsAppTranscription)
+    private readonly transcription?: WhatsAppTranscription,
   ) {}
 
   onModuleInit() {
@@ -47,27 +50,30 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
     if (!job) return;
     let status: Parameters<WhatsAppInbox['finish']>[1] = 'SUPPRESSED';
     try {
-      const { phone, text } = this.inbox.read(job);
+      const inbound = this.inbox.read(job);
+      const { phone } = inbound;
       if (
         !assistantWhatsAppQa(job.companyId, phone) ||
         !(await this.inbox.canSend(job))
       )
         return;
+      const text =
+        inbound.kind === 'TEXT'
+          ? inbound.text
+          : await this.transcription?.run(job, phone, inbound.audioId);
+      if (!text) return;
       const reply = await this.assistant.interpretWhatsApp(job, text);
       await this.evolution.sendAssistantReply(
         job.companyId,
         job.connectionId,
         phone,
         reply,
-        async () => {
-          if (!(await this.inbox.canSend(job))) return false;
-          try {
-            await this.assistant.assertWhatsAppActive(job);
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        (send) =>
+          this.inbox.dispatch(
+            job,
+            (tx) => this.assistant.assertWhatsAppActive(job, tx),
+            send,
+          ),
       );
       status = 'REPLIED';
     } catch (error) {

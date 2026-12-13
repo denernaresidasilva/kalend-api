@@ -2,7 +2,7 @@ import { WhatsAppInbox } from '../assistant/whatsapp-inbox.js';
 import { BillingModule } from '../billing/billing.module.js';
 import {CompanySettingsGuard} from '../units/company-settings.guard.js';
 import { EvolutionClient } from './evolution-client.js';
-import { EvolutionService } from './evolution.js';
+import { EVOLUTION_ASSISTANT_INBOX, EvolutionService } from './evolution.js';
 import {
   GlobalEvolutionController,
   CompanyEvolutionController,
@@ -248,6 +248,7 @@ export class CompanyCommunicationTemplatesController {
     EvolutionClient,
     EvolutionService,
     WhatsAppInbox,
+    { provide: EVOLUTION_ASSISTANT_INBOX, useExisting: WhatsAppInbox },
     EmailService,
     SmtpTransport,
     GoogleApi,

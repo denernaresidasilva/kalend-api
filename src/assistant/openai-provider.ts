@@ -96,6 +96,63 @@ export class OpenAiProvider implements AiProvider {
     );
   }
 
+  transcriptionCost(seconds: number) {
+    const config = this.configuration();
+    if (!config || process.env.KALEND_AI_WHATSAPP_AUDIO_ENABLED !== 'true')
+      throw new ServiceUnavailableException('AI_AUDIO_PROVIDER_DISABLED');
+    return Math.ceil((Math.max(seconds, 1) * 0.006 * config.exchange) / 60);
+  }
+
+  async transcribe(audio: Buffer) {
+    const config = this.configuration();
+    if (!config || process.env.KALEND_AI_WHATSAPP_AUDIO_ENABLED !== 'true')
+      throw new ServiceUnavailableException('AI_AUDIO_PROVIDER_DISABLED');
+    const body = new FormData();
+    body.set(
+      'file',
+      new Blob([new Uint8Array(audio)], { type: 'audio/ogg' }),
+      'message.ogg',
+    );
+    body.set('model', 'whisper-1');
+    body.set('language', 'pt');
+    body.set('response_format', 'verbose_json');
+    const response = await fetch(
+      'https://api.openai.com/v1/audio/transcriptions',
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + config.key },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(20000),
+      },
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new ServiceUnavailableException('AI_AUDIO_PROVIDER_HTTP_FAILURE');
+    }
+    const result = (await response.json()) as {
+      text?: unknown;
+      usage?: { type?: string; seconds?: unknown };
+    };
+    if (
+      typeof result.text !== 'string' ||
+      !result.text.trim() ||
+      result.text.length > 2000
+    )
+      throw new ServiceUnavailableException('AI_AUDIO_TRANSCRIPT_INVALID');
+    const duration =
+      result.usage?.type === 'duration' ? result.usage.seconds : undefined;
+    return {
+      text: result.text.trim(),
+      duration:
+        typeof duration === 'number' &&
+        Number.isFinite(duration) &&
+        duration > 0
+          ? duration
+          : undefined,
+    };
+  }
+
   async decide(
     input: Parameters<AiProvider['decide']>[0],
   ): Promise<AiDecision> {

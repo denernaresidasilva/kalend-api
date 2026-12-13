@@ -1,46 +1,31 @@
 import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { AiWhatsAppInbound, Prisma } from '@prisma/client';
 import { EntitlementsService } from '../billing/entitlements.service.js';
 import { SecretVault } from '../billing/secret-vault.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { record } from '../communication/evolution-client.js';
+import {
+  assistantPolicyLock,
+  contactKey,
+  contactScope,
+  currentAssistantSettings,
+  routedUnit,
+} from './whatsapp-policy.js';
+import { EvolutionFailure, record } from '../communication/evolution-client.js';
 import { normalizeBrazilianPhone } from '../communication/recipient.js';
 import {
-  qaRuntimeEnvironment,
-  quarantinedQaCompanyIds,
-  requireQaCommunicationAllowlist,
-} from '../communication/qa-policy.js';
+  isOpusMime,
+  MAX_VOICE_BYTES,
+  MAX_VOICE_SECONDS,
+} from './voice-note.js';
+import { assistantWhatsAppQa } from '../communication/qa-policy.js';
+export { assistantWhatsAppQa };
 
 const MESSAGE_MAX_AGE_MS = 10 * 60 * 1000;
 const LEASE_MS = 90 * 1000;
 type Terminal = 'REPLIED' | 'SUPPRESSED' | 'FAILED' | 'UNCERTAIN' | 'EXPIRED';
 
-export function assistantWhatsAppQa(
-  companyId?: string,
-  phone?: string,
-  env = process.env,
-) {
-  if (
-    env.KALEND_AI_WHATSAPP_QA_ENABLED !== 'true' ||
-    qaRuntimeEnvironment(env) !== 'DEV'
-  )
-    return false;
-  try {
-    const scope = requireQaCommunicationAllowlist(env);
-    const companies = quarantinedQaCompanyIds(env);
-    return (
-      scope.phones.length > 0 &&
-      companies.length > 0 &&
-      (!companyId || companies.includes(companyId)) &&
-      (!phone || scope.phones.includes(phone))
-    );
-  } catch {
-    return false;
-  }
-}
-
-export function evolutionInboundText(body: unknown, now: Date) {
+function sender(body: unknown, now: Date) {
   const data = record(body);
   const key = record(data.key);
   const message = record(data.message);
@@ -69,6 +54,13 @@ export function evolutionInboundText(body: unknown, now: Date) {
     sent > now.getTime() + 120_000
   )
     return null;
+  return { phone, messageId: key.id, data, message };
+}
+
+export function evolutionInboundText(body: unknown, now: Date) {
+  const source = sender(body, now);
+  if (!source) return null;
+  const { data, message, phone, messageId } = source;
   const text =
     data.messageType === 'conversation'
       ? message.conversation
@@ -77,7 +69,43 @@ export function evolutionInboundText(body: unknown, now: Date) {
         : undefined;
   if (typeof text !== 'string' || !text.trim() || text.length > 2000)
     return null;
-  return { messageId: key.id, phone, text: text.trim() };
+  return { messageId, phone, text: text.trim() };
+}
+
+function evolutionInboundAudio(body: unknown, now: Date) {
+  const source = sender(body, now);
+  if (!source || source.data.messageType !== 'audioMessage') return null;
+  const audio = record(source.message.audioMessage);
+  if (
+    !isOpusMime(audio.mimetype) ||
+    typeof audio.seconds !== 'number' ||
+    !Number.isInteger(audio.seconds) ||
+    audio.seconds < 1 ||
+    audio.seconds > MAX_VOICE_SECONDS
+  )
+    return null;
+  const length = record(audio.fileLength);
+  const bytes =
+    typeof audio.fileLength === 'number'
+      ? audio.fileLength
+      : typeof audio.fileLength === 'string' &&
+          /^\d{1,6}$/.test(audio.fileLength)
+        ? Number(audio.fileLength)
+        : length.high === 0
+          ? length.low
+          : undefined;
+  if (
+    typeof bytes !== 'number' ||
+    !Number.isSafeInteger(bytes) ||
+    bytes < 48 ||
+    bytes > MAX_VOICE_BYTES
+  )
+    return null;
+  return {
+    messageId: source.messageId,
+    phone: source.phone,
+    audioId: source.messageId,
+  };
 }
 
 @Injectable()
@@ -95,7 +123,11 @@ export class WhatsAppInbox {
     body: unknown,
     now: Date,
   ) {
-    const inbound = evolutionInboundText(body, now);
+    const inbound =
+      evolutionInboundText(body, now) ||
+      (process.env.KALEND_AI_WHATSAPP_AUDIO_ENABLED === 'true'
+        ? evolutionInboundAudio(body, now)
+        : null);
     if (!inbound || !assistantWhatsAppQa(companyId, inbound.phone)) return;
     await this.db.$transaction(async (tx) => {
       const target = await tx.evolutionConnection.findFirst({
@@ -109,24 +141,23 @@ export class WhatsAppInbox {
         select: { companyId: true },
       });
       if (!target) return;
-      const unit = await tx.businessUnit.findFirst({
-        where: {
-          companyId,
-          active: true,
-          isDefault: true,
-          activatedAt: { not: null },
-          archivedAt: null,
-          company: { isActive: true, administrativeStatus: 'ACTIVE' },
-        },
-        select: { id: true },
+      const unit = await routedUnit(tx, companyId);
+      if (!unit) return;
+      const settings = await currentAssistantSettings(
+        tx,
+        companyId,
+        unit.isDefault ? null : unit.id,
+      );
+      if (!settings?.enabled) return;
+      const key = contactKey(companyId, unit.id, inbound.phone);
+      const contact = await tx.aiWhatsAppContact.findUnique({
+        where: { unitId_contactKey: { unitId: unit.id, contactKey: key } },
       });
-      const settings = await tx.aiAssistantSettings.findUnique({
-        where: { companyId },
-        select: { enabled: true },
-      });
-      if (!unit || !settings?.enabled) return;
+      if (contact?.excluded || contact?.human) return;
       try {
         await this.entitlements.assertFeature(companyId, 'ai_assistant', tx);
+        if (!unit.isDefault)
+          await this.entitlements.assertFeature(companyId, 'multi_units', tx);
       } catch (error) {
         if (error instanceof ForbiddenException) return;
         throw error;
@@ -134,9 +165,26 @@ export class WhatsAppInbox {
       const id = randomUUID();
       const scope = `ai-inbox:${companyId}:${unit.id}:${id}`;
       const payloadEncrypted = this.vault.encrypt(
-        JSON.stringify({ phone: inbound.phone, text: inbound.text }),
+        JSON.stringify(
+          'text' in inbound
+            ? { phone: inbound.phone, text: inbound.text }
+            : { phone: inbound.phone, audioId: inbound.audioId },
+        ),
         scope,
       );
+      await tx.aiWhatsAppContact.upsert({
+        where: { unitId_contactKey: { unitId: unit.id, contactKey: key } },
+        create: {
+          companyId,
+          unitId: unit.id,
+          contactKey: key,
+          phoneEncrypted: this.vault.encrypt(
+            inbound.phone,
+            contactScope(companyId, unit.id, key),
+          ),
+        },
+        update: {},
+      });
       await tx.aiWhatsAppInbound.createMany({
         data: {
           id,
@@ -146,9 +194,7 @@ export class WhatsAppInbox {
           messageKey: createHash('sha256')
             .update(inbound.messageId)
             .digest('hex'),
-          contactKey: createHmac('sha256', process.env.GATEWAY_ENCRYPTION_KEY!)
-            .update(`${companyId}:${unit.id}:${inbound.phone}`)
-            .digest('hex'),
+          contactKey: key,
           payloadEncrypted,
           expiresAt: new Date(now.getTime() + MESSAGE_MAX_AGE_MS),
         },
@@ -162,9 +208,20 @@ export class WhatsAppInbox {
     const payload = record(
       JSON.parse(this.vault.decrypt(job.payloadEncrypted!, scope)),
     );
-    if (typeof payload.phone !== 'string' || typeof payload.text !== 'string')
-      throw new Error('AI_INBOX_PAYLOAD');
-    return { phone: payload.phone, text: payload.text };
+    if (typeof payload.phone !== 'string') throw new Error('AI_INBOX_PAYLOAD');
+    if (typeof payload.text === 'string')
+      return {
+        kind: 'TEXT' as const,
+        phone: payload.phone,
+        text: payload.text,
+      };
+    if (typeof payload.audioId === 'string')
+      return {
+        kind: 'AUDIO' as const,
+        phone: payload.phone,
+        audioId: payload.audioId,
+      };
+    throw new Error('AI_INBOX_PAYLOAD');
   }
 
   async claim(now: Date) {
@@ -205,7 +262,6 @@ export class WhatsAppInbox {
         expiresAt: { gt: new Date() },
         unit: {
           active: true,
-          isDefault: true,
           archivedAt: null,
           activatedAt: { not: null },
           company: { isActive: true, administrativeStatus: 'ACTIVE' },
@@ -213,7 +269,73 @@ export class WhatsAppInbox {
       },
       select: { id: true },
     });
-    return !!valid;
+    if (!valid) return false;
+    const unit = await routedUnit(tx, job.companyId);
+    const contact = await tx.aiWhatsAppContact.findUnique({
+      where: {
+        unitId_contactKey: { unitId: job.unitId, contactKey: job.contactKey },
+      },
+    });
+    return (
+      unit?.id === job.unitId &&
+      !!contact &&
+      !contact.excluded &&
+      !contact.human
+    );
+  }
+
+  async dispatch<T>(
+    job: AiWhatsAppInbound,
+    authorize: (
+      tx: Prisma.TransactionClient,
+    ) => Promise<{ settings: { humanHandoff: boolean } }>,
+    send: () => Promise<T>,
+  ) {
+    return this.db.$transaction(
+      async (tx) => {
+        await assistantPolicyLock(tx, job.companyId);
+        if (!(await this.canSend(job, tx)))
+          throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
+        const { settings } = await authorize(tx).catch(() => {
+          throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
+        });
+        const decision = await tx.aiToolAudit.findUnique({
+          where: {
+            companyId_requestKey: {
+              companyId: job.companyId,
+              requestKey: job.id,
+            },
+          },
+          select: { tool: true, status: true },
+        });
+        const result = await send();
+        if (
+          settings.humanHandoff &&
+          decision?.tool === 'handoff' &&
+          decision.status === 'OK'
+        ) {
+          await tx.aiWhatsAppContact.update({
+            where: {
+              unitId_contactKey: {
+                unitId: job.unitId,
+                contactKey: job.contactKey,
+              },
+            },
+            data: { human: true },
+          });
+          await tx.posAudit.create({
+            data: {
+              companyId: job.companyId,
+              actorId: job.id,
+              action: 'AI_HANDOFF_REQUESTED',
+              detail: { unitId: job.unitId, conversation: job.contactKey },
+            },
+          });
+        }
+        return result;
+      },
+      { maxWait: 5000, timeout: 30000 },
+    );
   }
 
   async finish(job: AiWhatsAppInbound, status: Terminal) {

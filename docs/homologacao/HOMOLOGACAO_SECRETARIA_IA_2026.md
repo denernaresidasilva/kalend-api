@@ -65,3 +65,18 @@ compartilhado usa o contexto da unidade principal.
 O ensaio em PostgreSQL 16 verificou configuração padrão, restauração, recusa
 entre empresas, resposta da FAQ e leitura do preço alterado após a edição
 do conhecimento. O Web passou na verificação TypeScript.
+
+## Áudio, unidades e controles
+
+A empresa pode vincular sua conexão existente a uma unidade ativa por vez.
+As regras operacionais, o treinamento e os estados de atendimento ficam no
+escopo da unidade. As cotas financeiras permanecem no escopo da empresa.
+Exclusões e transferências podem ser revertidas. Desativação, roteamento e
+controles de conversa usam o mesmo lock que protege o envio de respostas.
+
+Quando habilitado em QA, o áudio Ogg Opus é buscado pelo ID da mensagem, na
+instância autenticada. A API valida MIME, tamanho e duração antes de transcrever,
+com reserva de custo e registro de duração faturável separado. O adaptador
+envia texto para o restante do fluxo e não grava bytes de áudio no banco.
+A habilitação exige `KALEND_AI_WHATSAPP_AUDIO_ENABLED=true`.
+[API de transcrição](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create).

@@ -69,6 +69,7 @@ export class EvolutionClient {
     path: string,
     method: 'GET' | 'POST' | 'DELETE' = 'GET',
     body?: unknown,
+    maxBytes = 262144,
   ): Promise<unknown> {
     const key = process.env.EVOLUTION_API_KEY;
     if (!key) throw new EvolutionFailure('EVOLUTION_AUTH_FAILED');
@@ -78,7 +79,7 @@ export class EvolutionClient {
         method,
         { apikey: key, 'Content-Type': 'application/json' },
         body === undefined ? undefined : Buffer.from(JSON.stringify(body)),
-        262144,
+        maxBytes,
       );
       if (result.status === 401)
         throw new EvolutionFailure('EVOLUTION_AUTH_FAILED', 401);
@@ -200,6 +201,13 @@ export class EvolutionClient {
       },
     });
   }
+  getAudio(name: string, messageId: string, number: string, maxBytes: number) {
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(messageId)) throw new EvolutionFailure('AI_AUDIO_INVALID');
+    return this.request('/chat/getBase64FromMediaMessage/' + encodeURIComponent(name), 'POST',
+      { message: { key: { id: messageId, fromMe: false, remoteJid: evolutionPhone(number) + '@s.whatsapp.net' } }, convertToMp4: false },
+      maxBytes);
+  }
+
   async sendTextMessage(name: string, number: string, text: string) {
     if (typeof text !== 'string' || !text.trim() || text.length > 16000)
       throw new EvolutionFailure('INVALID_MESSAGE');

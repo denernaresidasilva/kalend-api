@@ -26,6 +26,8 @@ import { AI_PROVIDER } from './provider.js';
 import { OpenAiProvider } from './openai-provider.js';
 import { CommunicationModule } from '../communication/communication.module.js';
 import { AssistantTrainingService } from './training.js';
+import { WhatsAppTranscription } from './whatsapp-transcription.js';
+import { WhatsAppControls } from './whatsapp-controls.js';
 import { WhatsAppWorker } from './whatsapp-worker.js';
 @Controller('assistant')
 @UseGuards(TenantGuard, ProductAccessGuard, UnitGuard)
@@ -35,6 +37,7 @@ export class AssistantController {
     @Inject(AuthRateLimit) private readonly rate: AuthRateLimit,
     @Inject(AssistantTrainingService)
     private readonly training: AssistantTrainingService,
+    @Inject(WhatsAppControls) private readonly controls: WhatsAppControls,
   ) {}
   @Get('settings') @TenantRoles('OWNER', 'ADMIN') settings(
     @Req() r: AuthRequest,
@@ -72,6 +75,22 @@ export class AssistantController {
   ) {
     return this.training.updateKnowledge(operator(r), kind, id, body);
   }
+  @Get('whatsapp-controls') @TenantRoles('OWNER', 'ADMIN') contacts(
+    @Req() r: AuthRequest,
+    @Query('q') query = '',
+  ) {
+    return this.controls.list(operator(r), query);
+  }
+  @Put('whatsapp-controls/route') @TenantRoles('OWNER') route(
+    @Req() r: AuthRequest,
+  ) {
+    return this.controls.assignRoute(operator(r));
+  }
+  @Put('whatsapp-controls/contact')
+  @TenantRoles('OWNER', 'ADMIN')
+  controlContact(@Req() r: AuthRequest, @Body() body: unknown) {
+    return this.controls.updateContact(operator(r), body);
+  }
   @Get('dashboard') @TenantRoles('OWNER', 'ADMIN') dashboard(
     @Req() r: AuthRequest,
   ) {
@@ -98,8 +117,11 @@ export class AssistantController {
   providers: [
     AssistantService,
     AssistantTrainingService,
-    { provide: AI_PROVIDER, useClass: OpenAiProvider },
+    OpenAiProvider,
+    { provide: AI_PROVIDER, useExisting: OpenAiProvider },
+    WhatsAppTranscription,
     WhatsAppWorker,
+    WhatsAppControls,
   ],
 })
 export class AssistantModule {}

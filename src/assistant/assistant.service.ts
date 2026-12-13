@@ -18,6 +18,11 @@ import {
   PROFESSIONAL_TRAINING,
   trainingPreferences,
 } from './training.js';
+import {
+  assistantPolicyLock,
+  currentAssistantSettings,
+  routedUnit,
+} from './whatsapp-policy.js';
 import { publicWebOrigin } from '../common/public-origin.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import type { Prisma } from '@prisma/client';
@@ -53,9 +58,11 @@ export class AssistantService {
       await this.ops.assertRead(actor, ['OWNER', 'ADMIN']);
       const sub = await this.entitlements.current(actor.companyId);
       return {
-        settings: await this.db.aiAssistantSettings.findUnique({
-          where: { companyId: actor.companyId },
-        }),
+        settings: await currentAssistantSettings(
+          this.db,
+          actor.companyId,
+          actor.unitId ?? null,
+        ),
         provider: {
           id: this.provider.id,
           configured: this.provider.available(),
@@ -116,11 +123,16 @@ export class AssistantService {
       };
     });
     return this.ops.change(actor, ['OWNER', 'ADMIN'], async (tx) => {
+      await assistantPolicyLock(tx, actor.companyId);
       const member = await tx.membership.findUniqueOrThrow({
         where: { id: actor.membershipId },
         select: { unitAccessMode: true },
       });
-      if (actor.role !== 'OWNER' && member.unitAccessMode !== 'ALL')
+      if (
+        !actor.unitId &&
+        actor.role !== 'OWNER' &&
+        member.unitAccessMode !== 'ALL'
+      )
         throw new ForbiddenException(
           'A configuração global exige acesso a toda a empresa.',
         );
@@ -139,18 +151,38 @@ export class AssistantService {
         businessInfo,
         schedule,
         humanHandoff: b.humanHandoff as boolean,
+        historyEnabled: b.historyEnabled as boolean,
+        retentionDays: b.retentionDays as number,
+      };
+      const quotas = {
         maxMessagesPerDay: b.maxMessagesPerDay as number,
         maxInputTokens: b.maxInputTokens as number,
         maxOutputTokens: b.maxOutputTokens as number,
         maxEstimatedCostCents: b.maxEstimatedCostCents as number,
-        historyEnabled: b.historyEnabled as boolean,
-        retentionDays: b.retentionDays as number,
       };
-      const row = await tx.aiAssistantSettings.upsert({
-        where: { companyId: actor.companyId },
-        create: { companyId: actor.companyId, ...data },
-        update: data,
-      });
+      let row;
+      if (actor.unitId) {
+        await assertNewUnitOperation(tx, actor, this.entitlements);
+        const base = await tx.aiAssistantSettings.findUnique({
+          where: { companyId: actor.companyId },
+        });
+        if (!base)
+          throw new ConflictException(
+            'Configure primeiro os limites na unidade principal.',
+          );
+        const unit = await tx.aiUnitAssistantSettings.upsert({
+          where: { unitId: actor.unitId },
+          create: { unitId: actor.unitId, companyId: actor.companyId, ...data },
+          update: data,
+        });
+        row = { ...base, ...unit };
+      } else {
+        row = await tx.aiAssistantSettings.upsert({
+          where: { companyId: actor.companyId },
+          create: { companyId: actor.companyId, ...data, ...quotas },
+          update: { ...data, ...quotas },
+        });
+      }
       await tx.posAudit.create({
         data: {
           companyId: actor.companyId,
@@ -158,6 +190,7 @@ export class AssistantService {
           action: 'AI_SETTINGS_SAVED',
           detail: {
             enabled: row.enabled,
+            unitId: actor.unitId ?? null,
             provider: this.provider.id,
             historyEnabled: row.historyEnabled,
           },
@@ -396,12 +429,18 @@ export class AssistantService {
     if (!this.provider.available())
       throw new ServiceUnavailableException('AI_PROVIDER_NOT_CONFIGURED');
     const message = string(raw, 'message', 2000);
+    const { unit } = await this.assertWhatsAppActive(scope);
+    const canonicalUnit = unit.isDefault ? null : unit.id;
     const training = await this.db.aiAssistantTraining.findUnique({
       where: { unitId: scope.unitId, companyId: scope.companyId },
     });
     const preferences = trainingPreferences(training?.preferences);
     return this.classify(
-      { companyId: scope.companyId, unitId: null, auditActorId: scope.id },
+      {
+        companyId: scope.companyId,
+        unitId: canonicalUnit,
+        auditActorId: scope.id,
+      },
       scope.id,
       message,
       createHash('sha256').update(scope.id).digest('hex'),
@@ -437,27 +476,24 @@ export class AssistantService {
     if (!this.provider.available())
       throw new ServiceUnavailableException('AI_PROVIDER_NOT_CONFIGURED');
     await this.entitlements.assertFeature(scope.companyId, 'ai_assistant', tx);
-    const unit = await tx.businessUnit.findFirst({
-      where: {
-        id: scope.unitId,
-        companyId: scope.companyId,
-        active: true,
-        isDefault: true,
-        activatedAt: { not: null },
-        archivedAt: null,
-        company: { isActive: true, administrativeStatus: 'ACTIVE' },
-      },
-      select: {
-        company: { select: { name: true, slug: true, timezone: true } },
-      },
-    });
-    const settings = await tx.aiAssistantSettings.findUnique({
-      where: { companyId: scope.companyId },
-    });
-    if (!unit || !settings?.enabled)
+    const unit = await routedUnit(tx, scope.companyId);
+    if (!unit || unit.id !== scope.unitId)
+      throw new ForbiddenException('AI_WHATSAPP_ROUTE_CHANGED');
+    if (!unit.isDefault)
+      await assertNewUnitOperation(
+        tx,
+        { companyId: scope.companyId, unitId: unit.id },
+        this.entitlements,
+      );
+    const settings = await currentAssistantSettings(
+      tx,
+      scope.companyId,
+      unit.isDefault ? null : unit.id,
+    );
+    if (!settings?.enabled)
       throw new ForbiddenException('AI_WHATSAPP_INACTIVE');
     this.assertHours(settings.schedule, unit.company.timezone);
-    return { company: unit.company, settings };
+    return { company: unit.company, settings, unit };
   }
 
   private assertHours(schedule: Prisma.JsonValue, timezone: string) {
@@ -483,7 +519,7 @@ export class AssistantService {
     scope: { companyId: string; unitId: string },
     decision: { tool: AiToolName; arguments: unknown },
   ) {
-    const { company, settings } = await this.assertWhatsAppActive(scope);
+    const { company, settings, unit } = await this.assertWhatsAppActive(scope);
     if (decision.tool === 'greeting') {
       object(decision.arguments, []);
       const saved = await this.db.aiAssistantTraining.findUnique({
@@ -509,7 +545,10 @@ export class AssistantService {
         'A equipe pode informar as políticas e os detalhes do estabelecimento.'
       );
     }
-    const catalog = await this.bookings.catalog(company.slug);
+    const catalog = await this.bookings.catalog(
+      company.slug,
+      unit.isDefault ? undefined : unit.slug,
+    );
     const bookingUrl = () =>
       new URL('/agendar/' + encodeURIComponent(company.slug), publicWebOrigin())
         .href;
@@ -592,6 +631,8 @@ export class AssistantService {
       company.slug,
       service[0].id,
       date,
+      undefined,
+      unit.isDefault ? null : unit.id,
     );
     const time = new Intl.DateTimeFormat('pt-BR', {
       timeZone: company.timezone,
@@ -638,9 +679,11 @@ export class AssistantService {
         'ai_assistant',
         tx,
       );
-      const settings = await tx.aiAssistantSettings.findUnique({
-        where: { companyId: scope.companyId },
-      });
+      const settings = await currentAssistantSettings(
+        tx,
+        scope.companyId,
+        scope.unitId,
+      );
       if (!settings?.enabled)
         throw new ForbiddenException('Assistente desativado.');
       const company = await tx.company.findUniqueOrThrow({
@@ -672,6 +715,7 @@ export class AssistantService {
         where: {
           companyId: scope.companyId,
           provider: { not: 'TOOL_PROBE' },
+          tool: { not: 'TRANSCRIBE' },
           createdAt: { gte: from },
         },
       });
@@ -694,6 +738,7 @@ export class AssistantService {
         where: {
           companyId: scope.companyId,
           provider: { not: 'TOOL_PROBE' },
+          tool: { not: 'TRANSCRIBE' },
           createdAt: { gte: month },
         },
       });

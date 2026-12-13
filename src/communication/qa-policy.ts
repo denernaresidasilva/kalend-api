@@ -200,3 +200,27 @@ export function maskQaRecipient(channel: QaChannel, recipient: string) {
   }
   return `***${recipient.slice(-4)}`;
 }
+
+export function assistantWhatsAppQa(
+  companyId?: string,
+  phone?: string,
+  env = process.env,
+) {
+  if (
+    env.KALEND_AI_WHATSAPP_QA_ENABLED !== 'true' ||
+    qaRuntimeEnvironment(env) !== 'DEV'
+  )
+    return false;
+  try {
+    const scope = requireQaCommunicationAllowlist(env);
+    const companies = quarantinedQaCompanyIds(env);
+    return (
+      scope.phones.length > 0 &&
+      companies.length > 0 &&
+      (!companyId || companies.includes(companyId)) &&
+      (!phone || scope.phones.includes(phone))
+    );
+  } catch {
+    return false;
+  }
+}

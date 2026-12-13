@@ -1054,6 +1054,7 @@ import { EvolutionService, evolutionInstanceName } from '../src/communication/ev
 import { EvolutionWebhookController } from '../src/communication/evolution.controller.js';
 import { WhatsAppInbox } from '../src/assistant/whatsapp-inbox.js';
 import { WhatsAppWorker } from '../src/assistant/whatsapp-worker.js';
+import { WhatsAppControls } from '../src/assistant/whatsapp-controls.js';
 
 it('authenticates Evolution text, deduplicates deliveries, serializes conversation and sends canonical text', async () => {
   await aiPlan();
@@ -1115,6 +1116,21 @@ it('authenticates Evolution text, deduplicates deliveries, serializes conversati
     await ai.settings(actor(), aiSettings({ enabled: false }));
     await worker.processNext();
     expect(await db.aiWhatsAppInbound.count({ where: { status: 'SUPPRESSED' } })).toBe(1);
+    expect(sendTextMessage).toHaveBeenCalledTimes(1);
+    await ai.settings(actor(), aiSettings({ enabled: true }));
+    const controls = new WhatsAppControls(db as never, ops, new EntitlementsService(db as never), vault);
+    const phone = '+5511999990001';
+    const third = { ...body, data: { ...body.data, key: { ...body.data.key, id: 'third' } } };
+    await webhook.receive(id, token, third);
+    await controls.updateContact(actor(), { phone, action: 'TAKE_OVER' });
+    await worker.processNext();
+    expect(await db.aiWhatsAppInbound.count({ where: { status: 'SUPPRESSED' } })).toBe(2);
+    await controls.updateContact(actor(), { phone, action: 'EXCLUDE' });
+    await controls.updateContact(actor(), { phone, action: 'RESUME' });
+    const fourth = { ...body, data: { ...body.data, key: { ...body.data.key, id: 'fourth' } } };
+    await webhook.receive(id, token, fourth);
+    expect(await db.aiWhatsAppInbound.count()).toBe(3);
+    expect(await controls.list(actor(), phone)).toMatchObject({ contacts: [{ phone, excluded: true, human: false }] });
     expect(sendTextMessage).toHaveBeenCalledTimes(1);
   } finally {
     vi.unstubAllEnvs();

@@ -5,7 +5,6 @@ import {
   Inject,
   Injectable,
   Logger,
-  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
   type OnModuleInit,
@@ -42,8 +41,7 @@ import {
   evolutionMessages as messages,
   savedCode,
 } from './evolution-state.js';
-import { quarantinedQaCompanyIds } from './qa-policy.js';
-import { assistantWhatsAppQa, WhatsAppInbox } from '../assistant/whatsapp-inbox.js';
+import { assistantWhatsAppQa, quarantinedQaCompanyIds } from './qa-policy.js';
 
 export type EvolutionContext = string | { scope: 'GLOBAL' };
 export const GLOBAL_EVOLUTION = { scope: 'GLOBAL' } as const;
@@ -61,6 +59,10 @@ export function evolutionStatus(state: unknown): EvolutionConnectionStatus {
 }
 // An event superseded the remote operation. Never overwrite it with a stale response.
 class StateChanged extends Error {}
+export const EVOLUTION_ASSISTANT_INBOX = Symbol('EVOLUTION_ASSISTANT_INBOX');
+type InboundInbox = { receive(companyId: string, connectionId: string, body: unknown, now: Date): Promise<void> };
+type AssistantDispatch = (send: () => ReturnType<EvolutionClient['sendTextMessage']>) =>
+  ReturnType<EvolutionClient['sendTextMessage']>;
 // Admission tolerance for skewed provider clocks and delivery, NOT code lifetime.
 // Symmetric to accommodate providers in every timezone without converting timestamps.
 const MAX_PROVIDER_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
@@ -74,7 +76,7 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
     @Inject(PrismaService) private readonly db: PrismaService,
     @Inject(EvolutionClient) private readonly client: EvolutionClient,
     @Inject(SecretVault) private readonly vault: SecretVault,
-    @Optional() @Inject(WhatsAppInbox) private readonly inbox?: WhatsAppInbox,
+    @Inject(EVOLUTION_ASSISTANT_INBOX) private readonly inbox?: InboundInbox,
   ) {}
   private configuration() {
     try {
@@ -858,7 +860,7 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
     });
   }
   private async send(context: EvolutionContext, number: string, text: string,
-    assistant?: { connectionId: string; phone: string; authorize: () => Promise<boolean> },
+    assistant?: { connectionId: string; phone: string; dispatch: AssistantDispatch },
   ) {
     if (
       typeof context === 'string' &&
@@ -885,14 +887,13 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
           (await this.latest(connection)).status !== 'CONNECTED'
         )
           throw new EvolutionFailure('CONNECTION_NOT_OPEN');
-        if (assistant && (typeof context !== 'string' || !assistantWhatsAppQa(context, assistant.phone) ||
-          !await assistant.authorize())) throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
-        dispatched = true;
-        return this.client.sendTextMessage(
-          connection.instanceName,
-          number,
-          text,
-        );
+        const deliver = () => {
+          if (assistant && (typeof context !== 'string' || !assistantWhatsAppQa(context, assistant.phone)))
+            throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
+          dispatched = true;
+          return this.client.sendTextMessage(connection.instanceName, number, text);
+        };
+        return assistant ? assistant.dispatch(deliver) : deliver();
       });
     } catch (error) {
       if (error instanceof EvolutionFailure) throw error;
@@ -965,12 +966,22 @@ export class EvolutionService implements OnModuleInit, OnModuleDestroy {
   async sendTextMessage(companyId: string, number: string, text: string) {
     return this.send(uuid(companyId), evolutionPhone(number), text);
   }
+  async fetchAssistantAudio(companyId: string, connectionId: string, phone: string, messageId: string, maxBytes: number) {
+    if (!assistantWhatsAppQa(companyId, phone) || process.env.KALEND_AI_WHATSAPP_AUDIO_ENABLED !== 'true')
+      throw new EvolutionFailure('AI_AUDIO_SUPPRESSED');
+    const row = await this.db.evolutionConnection.findFirstOrThrow({
+      where: { id: connectionId, companyId, environment: 'DEV', globalKey: null,
+        instanceName: evolutionInstanceName(companyId, 'DEV'), prepared: true, status: 'CONNECTED' },
+    });
+    return this.client.getAudio(row.instanceName, messageId, phone, maxBytes);
+  }
+
   async sendAssistantReply(
     companyId: string, connectionId: string, phone: string, text: string,
-    authorize: () => Promise<boolean>,
+    dispatch: AssistantDispatch,
   ) {
     if (!assistantWhatsAppQa(companyId, phone)) throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
-    return this.send(companyId, evolutionPhone(phone), text, { connectionId, phone, authorize });
+    return this.send(companyId, evolutionPhone(phone), text, { connectionId, phone, dispatch });
   }
 
   async sendCompanyTestMessage(companyId: string, userId: string) {

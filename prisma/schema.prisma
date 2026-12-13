@@ -2383,6 +2383,9 @@ model TeamInvitation {
 // Legacy operational records belong to the default unit; no financial backfill.
 // Additional units remain inactive drafts until all operational paths carry unit scope.
 model BusinessUnit {
+ aiWhatsAppContacts AiWhatsAppContact[]
+ aiWhatsAppRoutes AiWhatsAppRoute[]
+ aiUnitAssistantSettings AiUnitAssistantSettings[]
  aiAssistantTraining AiAssistantTraining[]
  aiWhatsAppInbound AiWhatsAppInbound[]
  outgoingInventoryTransfers PosInventoryTransfer[] @relation("InventoryTransferSource")
@@ -2650,4 +2653,41 @@ model AiAssistantTraining {
  version String
  preferences Json
  updatedAt DateTime @updatedAt
+}
+
+model AiUnitAssistantSettings {
+ unitId String @id @db.Uuid
+ companyId String @db.Uuid
+ unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ enabled Boolean @default(false)
+ name String
+ welcome String
+ tone String
+ businessInfo String
+ schedule Json
+ humanHandoff Boolean @default(true)
+ historyEnabled Boolean @default(false)
+ retentionDays Int @default(7)
+ updatedAt DateTime @updatedAt
+}
+
+model AiWhatsAppRoute {
+ companyId String @id @db.Uuid
+ unitId String @db.Uuid
+ unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ updatedAt DateTime @updatedAt
+}
+
+model AiWhatsAppContact {
+ companyId String @db.Uuid
+ unitId String @db.Uuid
+ unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
+ contactKey String
+ phoneEncrypted String
+ excluded Boolean @default(false)
+ human Boolean @default(false)
+ assigneeId String? @db.Uuid
+ updatedAt DateTime @updatedAt
+ @@id([unitId,contactKey])
+ @@index([unitId,updatedAt])
 }
