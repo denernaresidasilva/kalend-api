@@ -104,7 +104,7 @@ const get = (path: string, cookie?: string) =>
 const write = (
   method: 'put' | 'post' | 'patch',
   path: string,
-  body: unknown,
+  body: string | object | undefined,
   cookie = '',
 ) =>
   request(app.getHttpServer())

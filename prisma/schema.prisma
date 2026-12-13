@@ -111,6 +111,7 @@ model User {
 }
 
 model Company {
+ aiCompanyBudget AiCompanyBudget?
  inventoryTransfers PosInventoryTransfer[]
  businessUnits BusinessUnit[]
  teamInvitations TeamInvitation[]
@@ -361,6 +362,9 @@ model CustomerActivation {
 }
 
 model BookingRequest {
+ aiDelivery Json?
+ aiRequested Boolean @default(false)
+ @@index([aiRequested,companyId,createdAt])
  renewalRequired Boolean @default(false)
  renewalSubscriptionIds String[] @default([]) @db.Uuid
  couponId String? @db.Uuid
@@ -450,6 +454,7 @@ model PublicSignupConsent {
 }
 
 model Plan {
+ aiPlanQuota AiPlanQuota?
   id          String  @id @default(uuid()) @db.Uuid
   name        String
   code        String  @unique
@@ -1646,6 +1651,7 @@ model BookingDepositPolicy {
 }
 
 model AiAssistantSettings {
+ professionalApproval Boolean @default(false)
  companyId String @id @db.Uuid
  company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
  enabled Boolean @default(false)
@@ -1664,6 +1670,11 @@ model AiAssistantSettings {
  updatedAt DateTime @updatedAt
 }
 model AiToolAudit {
+ cachedInputTokens Int?
+ audioSeconds Float?
+ pricingVersion String?
+ reservedTokens Int @default(0)
+ @@index([createdAt,provider])
  unitId String? @db.Uuid
  unit BusinessUnit? @relation("UnitAiToolAudit",fields:[unitId,companyId],references:[id,companyId],onDelete:NoAction,onUpdate:NoAction, map: "AiToolAudit_unit_company_fk")
  requestKey String?
@@ -2628,6 +2639,7 @@ model CommercialEvent {
 }
 
 model AiWhatsAppInbound {
+ bookingNoticeId String? @unique @db.Uuid
  id String @id @default(uuid()) @db.Uuid
  companyId String @db.Uuid
  unitId String @db.Uuid
@@ -2679,6 +2691,7 @@ model AiWhatsAppRoute {
 }
 
 model AiWhatsAppContact {
+ bookingOffer Json?
  companyId String @db.Uuid
  unitId String @db.Uuid
  unit BusinessUnit @relation(fields:[unitId,companyId],references:[id,companyId],onDelete:Cascade,onUpdate:NoAction)
@@ -2690,4 +2703,27 @@ model AiWhatsAppContact {
  updatedAt DateTime @updatedAt
  @@id([unitId,contactKey])
  @@index([unitId,updatedAt])
+}
+
+model AiPlatformSettings {
+ key String @id @default("GLOBAL")
+ enabled Boolean @default(false)
+ maxCostCents Int
+ companyDefaultTokens Int
+ updatedAt DateTime @updatedAt
+}
+
+model AiCompanyBudget {
+ companyId String @id @db.Uuid
+ company Company @relation(fields:[companyId],references:[id],onDelete:Cascade)
+ maxCostCents Int
+ blocked Boolean @default(false)
+ updatedAt DateTime @updatedAt
+}
+
+model AiPlanQuota {
+ planId String @id @db.Uuid
+ plan Plan @relation(fields:[planId],references:[id],onDelete:Cascade)
+ maxTokens Int
+ updatedAt DateTime @updatedAt
 }

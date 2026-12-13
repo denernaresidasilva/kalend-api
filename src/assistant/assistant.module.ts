@@ -1,3 +1,7 @@
+import {
+  AssistantAdminController,
+  AssistantAdminService,
+} from './assistant-admin.js';
 import { UnitsModule } from '../units/units.module.js';
 import { UnitGuard } from '../units/unit.guard.js';
 import {
@@ -86,6 +90,11 @@ export class AssistantController {
   ) {
     return this.controls.assignRoute(operator(r));
   }
+  @Put('whatsapp-controls/professional-approval')
+  @TenantRoles('OWNER')
+  professionalApproval(@Req() r: AuthRequest, @Body() body: unknown) {
+    return this.controls.setProfessionalApproval(operator(r), body);
+  }
   @Put('whatsapp-controls/contact')
   @TenantRoles('OWNER', 'ADMIN')
   controlContact(@Req() r: AuthRequest, @Body() body: unknown) {
@@ -113,9 +122,10 @@ export class AssistantController {
     UnitsModule,
     CommunicationModule,
   ],
-  controllers: [AssistantController],
+  controllers: [AssistantController, AssistantAdminController],
   providers: [
     AssistantService,
+    AssistantAdminService,
     AssistantTrainingService,
     OpenAiProvider,
     { provide: AI_PROVIDER, useExisting: OpenAiProvider },

@@ -24,6 +24,7 @@ import {
 } from './evolution.controller.js';
 import {
   EvolutionService,
+  EVOLUTION_ASSISTANT_INBOX,
   GLOBAL_EVOLUTION,
   evolutionInstanceName,
 } from './evolution.js';
@@ -243,6 +244,7 @@ describe('Evolution full HTTP contract: React → Kalend → TLS Evolution simul
       providers: [
         EvolutionClient,
         EvolutionService,
+        { provide: EVOLUTION_ASSISTANT_INBOX, useValue: { receive: vi.fn() } },
         SecretVault,
         AdminGuard,
         TenantGuard,

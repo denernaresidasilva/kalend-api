@@ -33,6 +33,7 @@ import { assertNoScheduleBlock, scheduleBlockWindow } from './schedule-blocks.js
 import { integer, object, string, uuid } from '../common/validation.js';
 
 const requestSelect = {
+  aiRequested: true,
   renewalRequired:true,
   id: true, status: true, createdAt: true, holdExpiresAt: true,
   customer: { select: { id: true, name: true, email: true, phone: true, userId: true } },
@@ -43,6 +44,8 @@ const publicRequestSelect = {
   id: true, status: true, createdAt: true, couponDiscountCents: true,
   items: { select: { serviceName: true, priceCents: true, durationMinutes: true, startsAt: true, professional: { select: { displayName: true } } }, orderBy: { startsAt: 'asc' as const } },
 } as const;
+type AssistantRequest = { companyId: string; phone: string; unitId: string | null; priceCents: number; durationMinutes: number;
+  physicalUnitId: string; connectionId: string; contactKey: string; correlationId: string };
 type PublicBookingRequest = Prisma.BookingRequestGetPayload<{ select: typeof publicRequestSelect }>;
 
 type RequestedItem = { subscriptionDiscountCents?:number;clientSubscriptionId?:string|null; serviceId: string; professionalId: string; startsAt: Date; endsAt: Date; serviceName: string; durationMinutes: number; priceCents: number };
@@ -137,7 +140,7 @@ export class BookingsService {
     }) };
   }
 
-  async request(slug: string, input: unknown, retry = 0, authenticatedUserId?: string): Promise<PublicBookingRequest> {
+  async request(slug: string, input: unknown, retry = 0, authenticatedUserId?: string, assistant?: AssistantRequest): Promise<PublicBookingRequest> {
     const company = await this.publicCompany(slug);
     const body = object(input, ['idempotencyKey', 'customer', 'items', 'termsAccepted', 'marketingOptIn', 'waitlistOpportunityId', 'attribution','unitSlug','couponCode','couponTotalCents','renewAtCounter']);
     const unitId=await this.resolvePublicUnit(company.id,body.unitSlug);
@@ -154,11 +157,15 @@ export class BookingsService {
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('E-mail inválido.');
     const phone = normalizePhone(string(customerInput.phone, 'phone', 32));
     const requested = this.parseScheduledItems(body.items);
+    if (assistant && (assistant.companyId !== company.id || assistant.unitId !== unitId ||
+      normalizePhone(assistant.phone) !== phone || email || requested.length !== 1 || marketingOptIn ||
+      opportunityId || body.couponCode !== undefined || body.attribution !== undefined))
+      throw new ForbiddenException('Solicitação da Secretária IA fora do escopo autorizado.');
     const promotion = body.couponCode === undefined ? null : couponCode(body.couponCode);
     if (promotion) integer(body.couponTotalCents, 'couponTotalCents', 0, 800_000_000);
     else if (body.couponTotalCents !== undefined) throw new BadRequestException('Informe o cupom cotado.');
     const attribution=parseAttribution(body.attribution);
-    const requestHash = createHash('sha256').update(JSON.stringify({ ...(unitId?{unitId}:{}),...(attribution?{attribution}:{}), ...(promotion ? { promotion, couponTotalCents: body.couponTotalCents } : {}), ...(body.renewAtCounter===true?{renewAtCounter:true}:{}),name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
+    const requestHash = createHash('sha256').update(JSON.stringify({ ...(unitId?{unitId}:{}),...(attribution?{attribution}:{}), ...(promotion ? { promotion, couponTotalCents: body.couponTotalCents } : {}), ...(body.renewAtCounter===true?{renewAtCounter:true}:{}),...(assistant?{source:"ASSISTANT"}:{}),name, email, phone, marketingOptIn, opportunityId, authenticatedUserId: authenticatedUserId ?? null, items: requested.map(i => ({ ...i, startsAt: i.startsAt.toISOString() })) })).digest('hex');
     const replaySelect = { ...publicRequestSelect, requestHash: true,unitId:true } as const;
     const replay = (row: Prisma.BookingRequestGetPayload<{ select: typeof replaySelect }>): PublicBookingRequest => {
       if (row.unitId !== unitId || row.requestHash !== requestHash) throw new ConflictException('Chave de solicitação já utilizada com dados diferentes. Envie uma nova solicitação.');
@@ -173,6 +180,8 @@ export class BookingsService {
         await resourceLock(tx,company.id);
         if(unitId)await assertNewUnitOperation(tx,{companyId:company.id,unitId},this.entitlements);
         const profiles = await this.prepareScheduledItems(tx, company, unitId, requested, true);
+        if (assistant && (profiles[0].priceCents !== assistant.priceCents || profiles[0].durationMinutes !== assistant.durationMinutes))
+          throw new ConflictException('O preço ou a duração mudou. Consulte o serviço novamente.');
         let customer = email ? await tx.customerProfile.findUnique({ where: { companyId_email: { companyId: company.id, email } } }) : null;
         if (!customer) customer = await tx.customerProfile.findFirst({ where: { companyId: company.id, phone } });
         if (customer?.userId && customer.userId !== authenticatedUserId) throw new ForbiddenException({ code: 'CUSTOMER_LOGIN_REQUIRED', message: 'Entre na conta do cliente para solicitar este agendamento.' });
@@ -198,13 +207,43 @@ export class BookingsService {
         }
         const opportunity=opportunityId?await validateWaitlistConversion(tx,company.id,customer.id,opportunityId,profiles,unitId):null;
         const consentedAt = new Date();
-        const created = await tx.bookingRequest.create({ data: { companyId: company.id,unitId, customerId: customer.id, renewalRequired,renewalSubscriptionIds,idempotencyKey, requestHash, ...appliedCoupon, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
+        const created = await tx.bookingRequest.create({ data: { companyId: company.id,unitId, aiRequested: !!assistant,
+          ...(assistant ? { aiDelivery: { unitId: assistant.physicalUnitId, connectionId: assistant.connectionId,
+            contactKey: assistant.contactKey, consentVersion: '2026-12-13.1' } } : {}), customerId: customer.id, renewalRequired,renewalSubscriptionIds,idempotencyKey, requestHash, ...appliedCoupon, holdExpiresAt: new Date(Date.now() + 10 * 60_000), termsAcceptedAt: consentedAt, termsVersion: '2026-10-28', privacyVersion: '2026-10-28', marketingOptIn, marketingConsentedAt: marketingOptIn ? consentedAt : null, items: { create: profiles.map((item) => ({ serviceId: item.serviceId, professionalId: item.professionalId, serviceName: item.serviceName, durationMinutes: item.durationMinutes, priceCents: item.priceCents,subscriptionDiscountCents:item.subscriptionDiscountCents??0,clientSubscriptionId:item.clientSubscriptionId??null, startsAt: item.startsAt, endsAt: item.endsAt })) } }, select: publicRequestSelect });
         await reserveResources(tx,company.id,created.id);
         await recordAttribution(tx,this.entitlements,company.id,created.id,attribution);
         if(opportunity)await tx.waitlistOpportunity.update({where:{id:opportunity.id},data:{status:'REQUESTED',requestId:created.id}});
-        const recipients = await tx.membership.findMany({ where: { companyId: company.id, isActive: true, role: { in: ['OWNER', 'ADMIN', 'RECEPTIONIST'] } }, select: { userId: true, role: true } });
-        if (recipients.length) await tx.notification.createMany({ data: recipients.map(({ userId, role }) => ({ userId, companyId: company.id, sourceKey: `booking-request:${created.id}`, type: 'BOOKING_REQUESTED', title: 'Nova solicitação de agendamento', message: 'Uma nova solicitação de agendamento aguarda análise.', actionUrl: role === 'RECEPTIONIST' ? '/painel/recepcionista' : '/painel/proprietario', actionLabel: 'Ver solicitação' })), skipDuplicates: true });
+        const allowProfessional = assistant && (await tx.aiAssistantSettings.findUnique({
+          where: { companyId: company.id }, select: { professionalApproval: true },
+        }))?.professionalApproval;
+        const prof = allowProfessional ? await tx.professionalProfile.findFirst({
+          where: { companyId: company.id, id: profiles[0].professionalId, active: true },
+          select: { membershipId: true },
+        }) : null;
+        const authorizedStaff = ['OWNER', 'ADMIN', 'RECEPTIONIST'] as const;
+        const operationalUnitId = assistant ? unitId ?? (await tx.businessUnit.findFirst({
+          where: { companyId: company.id, isDefault: true }, select: { id: true },
+        }))?.id : null;
+        const recipients = await tx.membership.findMany({
+          where: { companyId: company.id, isActive: true, user: { isActive: true },
+            ...(assistant ? { AND: [
+              { OR: [{ role: 'OWNER' }, { unitAccessMode: 'ALL' },
+                ...(operationalUnitId ? [{ unitAccess: { some: { unitId: operationalUnitId } } }] : [])] },
+              { OR: [{ role: { in: [...authorizedStaff] } },
+                ...(prof ? [{ id: prof.membershipId, role: 'PROFESSIONAL' as const }] : [])] },
+            ] } : { role: { in: [...authorizedStaff] } }) },
+          select: { userId: true, role: true },
+        });
+        if (recipients.length) await tx.notification.createMany({ data: recipients.map(({ userId, role }) => ({
+          userId, companyId: company.id, sourceKey: `booking-request:${created.id}`,
+          type: 'BOOKING_REQUESTED', title: 'Nova solicitação de agendamento',
+          message: 'Uma nova solicitação de agendamento aguarda análise.',
+          actionUrl: role === 'RECEPTIONIST' ? '/painel/recepcionista' : role === 'PROFESSIONAL' ? '/painel/profissional' : '/painel/proprietario',
+          actionLabel: 'Ver solicitação',
+        })), skipDuplicates: true });
         await tx.$queryRaw`SELECT pg_notify('kalend_booking_events', ${JSON.stringify({ companyId: company.id, professionalIds: [...new Set(profiles.map(item => item.professionalId))] })})::text`;
+        if (assistant) await administrativeAudit(tx, assistant.correlationId, 'BOOKING_REQUEST', created.id, 'AI_BOOKING_REQUESTED',
+          { unitId, correlationId: assistant.correlationId, staffNotified: recipients.length > 0 }, company.id);
         await queueCustomerEvent(tx,company.id,customer.id,'OP_BOOKING_REQUESTED',created.id,{__bookingId:created.id,servico:profiles.map(p=>p.serviceName).join(', ').slice(0,500)});
         return created;
       }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 });
@@ -212,9 +251,9 @@ export class BookingsService {
       if (isUniqueConflict(error)) {
         const duplicate = await this.prisma.bookingRequest.findUnique({ where: { companyId_idempotencyKey: { companyId: company.id, idempotencyKey } }, select: replaySelect });
         if (duplicate) return replay(duplicate);
-        if (retry < 2) return this.request(slug, input, retry + 1, authenticatedUserId);
+        if (retry < 2) return this.request(slug, input, retry + 1, authenticatedUserId, assistant);
       }
-      if (isSerializationConflict(error) && retry < 2) return this.request(slug, input, retry + 1, authenticatedUserId);
+      if (isSerializationConflict(error) && retry < 2) return this.request(slug, input, retry + 1, authenticatedUserId, assistant);
       throw error;
     }
   }
@@ -367,14 +406,36 @@ export class BookingsService {
   async listRequests(companyId: string, role: string, membershipId: string, unitId:string|null=null) {
     const requests = await this.prisma.bookingRequest.findMany({ where: { companyId, unitId, ...(role === 'PROFESSIONAL' ? { items: { some: { professional: { membershipId } } } } : {}) }, select: { ...requestSelect, items: { ...requestSelect.items, ...(role === 'PROFESSIONAL' ? { where: { professional: { membershipId } } } : {}) } }, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 100 });
     const { timezone } = await this.prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { timezone: true } });
-    return role === 'PROFESSIONAL' ? requests.map(({ customer, ...request }) => ({ ...request, timezone, customer: { name: customer.name } })) : requests.map(request => ({ ...request, timezone }));
+    if (role !== 'PROFESSIONAL') return requests.map(request => ({ ...request, timezone }));
+    const policy = requests.some(request => request.aiRequested) ? await this.prisma.aiAssistantSettings.findUnique({
+      where: { companyId }, select: { professionalApproval: true },
+    }) : null;
+    const eligible = policy?.professionalApproval ? new Set((await this.prisma.bookingRequest.findMany({
+      where: { companyId, unitId, id: { in: requests.map(request => request.id) }, aiRequested: true,
+        items: { every: { professional: { membershipId, active: true } } } },
+      select: { id: true },
+    })).map(row => row.id)) : new Set<string>();
+    return requests.map(({ customer, ...request }) => ({
+      ...request, timezone, customer: { name: customer.name }, canDecideAi: eligible.has(request.id),
+    }));
   }
 
-  async decide(companyId: string, requestId: string, decision: 'CONFIRMED' | 'REJECTED', unitId:string|null=null) {
+  async decide(companyId: string, requestId: string, decision: 'CONFIRMED' | 'REJECTED', unitId:string|null=null, actor?: Operator) {
     return withBillingConflictRetry(() => this.prisma.$transaction(async (tx) => {
       await resourceLock(tx,companyId);
       const request = await tx.bookingRequest.findFirst({ where: { id: requestId, companyId,unitId }, include: { items: true, coupon: { select: { id: true, code: true, maxUses: true } } } });
       if (!request) throw new NotFoundException('Solicitação não encontrada.');
+      if (actor?.role === 'PROFESSIONAL') {
+        const policy = await tx.aiAssistantSettings.findUnique({ where: { companyId }, select: { professionalApproval: true } });
+        const professional = await tx.professionalProfile.findFirst({
+          where: { companyId, membershipId: actor.membershipId, active: true, ...professionalUnitScope(unitId),
+            membership: { userId: actor.userId, isActive: true, user: { isActive: true }, role: 'PROFESSIONAL' } },
+          select: { id: true },
+        });
+        if (!policy?.professionalApproval || !request.aiRequested || !professional ||
+          !request.items.length || request.items.some(item => item.professionalId !== professional.id))
+          throw new ForbiddenException('Decisão não autorizada para esta profissional.');
+      }
       if (request.status !== 'REQUESTED') throw new ConflictException('A solicitação já foi processada.');
       if (decision === 'CONFIRMED') {
         if (request.coupon) {
@@ -404,8 +465,24 @@ export class BookingsService {
       await completeWaitlistConversion(tx,companyId,requestId,request.customerId,decision,request.items);
       const result = await tx.bookingRequest.updateMany({ where: { id: requestId, companyId, status: 'REQUESTED' }, data: { status: decision } });
       if (result.count !== 1) throw new ConflictException('A solicitação foi processada por outra pessoa.');
+      if (actor && request.aiRequested) await administrativeAudit(tx, actor.userId, 'BOOKING_REQUEST', requestId,
+        decision === 'CONFIRMED' ? 'AI_BOOKING_APPROVED' : 'AI_BOOKING_REJECTED', { unitId }, companyId);
       await tx.$queryRaw`SELECT pg_notify('kalend_booking_events', ${JSON.stringify({ companyId, professionalIds: [...new Set(request.items.map(item => item.professionalId))] })})::text`;
-      await queueCustomerEvent(tx,companyId,request.customerId,decision==='CONFIRMED'?'OP_BOOKING_CONFIRMED':'OP_BOOKING_REJECTED',request.id,{__bookingId:request.id,servico:request.items.map(i=>i.serviceName).join(', ').slice(0,500)});
+      const delivery = request.aiDelivery as { unitId: string; connectionId: string; contactKey: string; consentVersion: string } | null;
+      const notice = request.aiRequested && delivery?.consentVersion === '2026-12-13.1' && delivery;
+      if (notice) {
+        const contact = await tx.aiWhatsAppContact.findFirst({ where: { companyId, unitId: notice.unitId, contactKey: notice.contactKey,
+          unit: { active: true, archivedAt: null } }, select: { contactKey: true } });
+        if (contact) {
+          await tx.aiWhatsAppInbound.createMany({ data: {
+            companyId, unitId: notice.unitId, connectionId: notice.connectionId, contactKey: notice.contactKey,
+            bookingNoticeId: request.id, messageKey: 'booking:' + request.id, expiresAt: new Date(Date.now() + 3600000),
+          }, skipDuplicates: true });
+        }
+      }
+      await queueCustomerEvent(tx,companyId,request.customerId,decision==='CONFIRMED'?'OP_BOOKING_CONFIRMED':'OP_BOOKING_REJECTED',request.id,
+        { __bookingId:request.id,servico:request.items.map(i=>i.serviceName).join(', ').slice(0,500),
+          ...(notice ? { __allowedChannels: ['EMAIL','PUSH'] } : {}) });
       return tx.bookingRequest.findFirstOrThrow({ where: { id: requestId, companyId }, select: requestSelect });
     }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 }));
   }

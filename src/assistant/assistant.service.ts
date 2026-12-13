@@ -1,3 +1,4 @@
+import { assistantWhatsAppQa } from '../communication/qa-policy.js';
 import {
   unitScope,
   unitHashInput,
@@ -12,7 +13,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   knowledgeText,
   PROFESSIONAL_TRAINING,
@@ -23,6 +24,11 @@ import {
   currentAssistantSettings,
   routedUnit,
 } from './whatsapp-policy.js';
+import {
+  platformAccount,
+  reservePlatformBudget,
+  startOfUtcMonth,
+} from './platform-budget.js';
 import { publicWebOrigin } from '../common/public-origin.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import type { Prisma } from '@prisma/client';
@@ -57,12 +63,19 @@ export class AssistantService {
     if (input === undefined) {
       await this.ops.assertRead(actor, ['OWNER', 'ADMIN']);
       const sub = await this.entitlements.current(actor.companyId);
+      const settings = await currentAssistantSettings(
+        this.db,
+        actor.companyId,
+        actor.unitId ?? null,
+      );
+      const {
+        maxEstimatedCostCents: _internalCost,
+        professionalApproval: _globalApproval,
+        ...visible
+      } = settings ?? {};
       return {
-        settings: await currentAssistantSettings(
-          this.db,
-          actor.companyId,
-          actor.unitId ?? null,
-        ),
+        settings: settings ? visible : null,
+        channelStatus: await this.channelStatus(actor, settings, sub.plan.id),
         provider: {
           id: this.provider.id,
           configured: this.provider.available(),
@@ -105,7 +118,8 @@ export class AssistantService {
     integer(b.maxMessagesPerDay, 'maxMessagesPerDay', 1, 10000);
     integer(b.maxInputTokens, 'maxInputTokens', 100, 8000);
     integer(b.maxOutputTokens, 'maxOutputTokens', 50, 1000);
-    integer(b.maxEstimatedCostCents, 'maxEstimatedCostCents', 1, 1000000);
+    if (b.maxEstimatedCostCents !== undefined)
+      integer(b.maxEstimatedCostCents, 'maxEstimatedCostCents', 1, 1000000);
     integer(b.retentionDays, 'retentionDays', 1, 90);
     if (!Array.isArray(b.schedule) || b.schedule.length > 14)
       throw new BadRequestException('Horário inválido.');
@@ -158,7 +172,14 @@ export class AssistantService {
         maxMessagesPerDay: b.maxMessagesPerDay as number,
         maxInputTokens: b.maxInputTokens as number,
         maxOutputTokens: b.maxOutputTokens as number,
-        maxEstimatedCostCents: b.maxEstimatedCostCents as number,
+        maxEstimatedCostCents: this.provider.id.startsWith('OPENAI:')
+          ? ((
+              await tx.aiAssistantSettings.findUnique({
+                where: { companyId: actor.companyId },
+                select: { maxEstimatedCostCents: true },
+              })
+            )?.maxEstimatedCostCents ?? 1000)
+          : ((b.maxEstimatedCostCents as number | undefined) ?? 1000),
       };
       let row;
       if (actor.unitId) {
@@ -196,9 +217,66 @@ export class AssistantService {
           },
         },
       });
-      return row;
+      const {
+        maxEstimatedCostCents: _internalCost,
+        professionalApproval: _globalApproval,
+        ...visible
+      } = row;
+      return visible;
     });
   }
+
+  private async channelStatus(
+    actor: Operator,
+    settings: Awaited<ReturnType<typeof currentAssistantSettings>>,
+    planId: string,
+  ) {
+    if (!this.provider.available() || !assistantWhatsAppQa(actor.companyId))
+      return 'PENDING_CONFIGURATION';
+    let budget;
+    try {
+      budget = await platformAccount(this.db, actor.companyId);
+    } catch {
+      return 'PENDING_CONFIGURATION';
+    }
+    if (!settings?.enabled) return 'DISABLED';
+    const route = await routedUnit(this.db, actor.companyId);
+    const connection = await this.db.evolutionConnection.findUnique({
+      where: { companyId: actor.companyId },
+      select: { status: true, prepared: true },
+    });
+    if (
+      !route ||
+      (route.isDefault ? null : route.id) !== (actor.unitId ?? null) ||
+      !connection?.prepared ||
+      connection.status !== 'CONNECTED'
+    )
+      return 'DISCONNECTED';
+    const period = {
+      createdAt: { gte: startOfUtcMonth() },
+      provider: { startsWith: 'OPENAI:' },
+    };
+    const [company, global, quota] = await Promise.all([
+      this.db.aiToolAudit.aggregate({
+        where: { ...period, companyId: actor.companyId },
+        _sum: { reservedCents: true, reservedTokens: true },
+      }),
+      this.db.aiToolAudit.aggregate({
+        where: period,
+        _sum: { reservedCents: true },
+      }),
+      this.db.aiPlanQuota.findUnique({ where: { planId } }),
+    ]);
+    if (
+      (company._sum.reservedCents ?? 0) >= budget.account.maxCostCents ||
+      (global._sum.reservedCents ?? 0) >= budget.platform.maxCostCents ||
+      (company._sum.reservedTokens ?? 0) >=
+        (quota?.maxTokens ?? budget.platform.companyDefaultTokens)
+    )
+      return 'LIMIT_REACHED';
+    return 'ACTIVE';
+  }
+
   async dashboard(actor: Operator) {
     await this.ops.assertRead(actor, ['OWNER', 'ADMIN']);
     const rows = await this.db.aiToolAudit.groupBy({
@@ -208,20 +286,56 @@ export class AssistantService {
       _sum: {
         inputTokens: true,
         outputTokens: true,
-        estimatedCostCents: true,
-        reservedCents: true,
+        cachedInputTokens: true,
       },
     });
+    const unit = await this.db.businessUnit.findFirst({
+      where: {
+        companyId: actor.companyId,
+        ...(actor.unitId ? { id: actor.unitId } : { isDefault: true }),
+      },
+      select: { id: true },
+    });
+    const scopedJobs = unit
+      ? { companyId: actor.companyId, unitId: unit.id }
+      : null;
+    const [inbound, transfers, pending, confirmed] = await Promise.all([
+      scopedJobs
+        ? this.db.aiWhatsAppInbound
+            .groupBy({ by: ['contactKey'], where: scopedJobs })
+            .then((result) => result.length)
+        : null,
+      scopedJobs
+        ? this.db.aiWhatsAppContact.count({
+            where: { ...scopedJobs, human: true },
+          })
+        : null,
+      this.db.bookingRequest.count({
+        where: {
+          companyId: actor.companyId,
+          ...unitScope(actor),
+          aiRequested: true,
+        },
+      }),
+      this.db.bookingRequest.count({
+        where: {
+          companyId: actor.companyId,
+          ...unitScope(actor),
+          aiRequested: true,
+          status: 'CONFIRMED',
+        },
+      }),
+    ]);
     return {
       provider: this.provider.id,
       remoteStatus: 'DEPENDENCIA_EXTERNA',
-      conversationsStarted: null,
-      conversationsTransferred: null,
-      bookingsConfirmed: null,
-      requestsGenerated: null,
+      conversationsStarted: inbound || null,
+      conversationsTransferred: transfers || null,
+      bookingsConfirmed: pending ? confirmed : null,
+      requestsGenerated: pending || null,
       usage: rows,
       notice:
-        'Ferramentas são verificadas localmente; conversas WhatsApp e atribuição aguardam integração remota. Custos ausentes não representam custo zero.',
+        'Verificações de ferramentas são registradas separadamente das conversas no WhatsApp.',
     };
   }
   private validateTool(
@@ -423,7 +537,12 @@ export class AssistantService {
   }
 
   async interpretWhatsApp(
-    scope: { companyId: string; unitId: string; id: string },
+    scope: {
+      companyId: string;
+      unitId: string;
+      id: string;
+      contactKey?: string;
+    },
     raw: string,
   ) {
     if (!this.provider.available())
@@ -435,6 +554,42 @@ export class AssistantService {
       where: { unitId: scope.unitId, companyId: scope.companyId },
     });
     const preferences = trainingPreferences(training?.preferences);
+    const context = {
+      today: new Intl.DateTimeFormat('en-CA', {
+        timeZone: unit.company.timezone,
+      }).format(new Date()),
+      preferences: training ? preferences : undefined,
+      previousService: undefined as string | undefined,
+    };
+    if (scope.contactKey) {
+      const contact = await this.db.aiWhatsAppContact.findUnique({
+        where: {
+          unitId_contactKey: {
+            unitId: scope.unitId,
+            contactKey: scope.contactKey,
+          },
+        },
+        select: { bookingOffer: true },
+      });
+      const previous = contact?.bookingOffer as
+        { serviceId?: string; expiresAt?: number } | null | undefined;
+      if (
+        previous?.serviceId &&
+        previous.expiresAt &&
+        previous.expiresAt > Date.now()
+      ) {
+        const service = await this.db.service.findFirst({
+          where: {
+            id: previous.serviceId,
+            companyId: scope.companyId,
+            active: true,
+            public: true,
+          },
+          select: { name: true },
+        });
+        context.previousService = service?.name;
+      }
+    }
     return this.classify(
       {
         companyId: scope.companyId,
@@ -465,7 +620,7 @@ export class AssistantService {
         ),
       (decision) => this.whatsAppReply(scope, decision),
       'WHATSAPP',
-      training ? JSON.stringify(preferences) : undefined,
+      JSON.stringify(context),
     );
   }
 
@@ -476,6 +631,8 @@ export class AssistantService {
     if (!this.provider.available())
       throw new ServiceUnavailableException('AI_PROVIDER_NOT_CONFIGURED');
     await this.entitlements.assertFeature(scope.companyId, 'ai_assistant', tx);
+    if (this.provider.id.startsWith('OPENAI:'))
+      await platformAccount(tx, scope.companyId);
     const unit = await routedUnit(tx, scope.companyId);
     if (!unit || unit.id !== scope.unitId)
       throw new ForbiddenException('AI_WHATSAPP_ROUTE_CHANGED');
@@ -515,8 +672,112 @@ export class AssistantService {
       throw new ServiceUnavailableException('AI_OUTSIDE_BUSINESS_HOURS');
   }
 
+  async confirmWhatsApp(
+    scope: {
+      companyId: string;
+      unitId: string;
+      contactKey: string;
+      connectionId: string;
+      id: string;
+    },
+    phone: string,
+    message: string,
+  ) {
+    const confirmation =
+      /^CONFIRMO\s+([a-f0-9]{12})-([1-9]|1[0-5])\s*\|\s*(.{2,100})$/iu.exec(
+        message.trim(),
+      );
+    if (!confirmation)
+      return 'Para solicitar, siga o formato de confirmação que acompanha a lista de horários.';
+    const { company, unit } = await this.assertWhatsAppActive(scope);
+    const record = await this.db.aiWhatsAppContact.findUnique({
+      where: {
+        unitId_contactKey: {
+          unitId: scope.unitId,
+          contactKey: scope.contactKey,
+        },
+      },
+      select: { bookingOffer: true },
+    });
+    const offer = record?.bookingOffer as
+      | {
+          id: string;
+          code: string;
+          expiresAt: number;
+          serviceId: string;
+          priceCents: number;
+          durationMinutes: number;
+          slots: { professionalId: string; startsAt: string }[];
+        }
+      | undefined;
+    if (
+      !offer ||
+      offer.code !== confirmation[1].toLowerCase() ||
+      offer.expiresAt <= Date.now()
+    )
+      return 'Essas opções expiraram. Informe o serviço e a data para uma nova consulta.';
+    const selected = offer.slots[Number(confirmation[2]) - 1];
+    if (!selected) return 'Escolha um dos números da lista de horários.';
+    const canonical = unit.isDefault ? null : unit.id;
+    try {
+      const request = await this.bookings.request(
+        company.slug,
+        {
+          idempotencyKey: offer.id,
+          unitSlug: unit.isDefault ? undefined : unit.slug,
+          termsAccepted: true,
+          customer: { name: confirmation[3], phone },
+          items: [{ serviceId: offer.serviceId, ...selected }],
+        },
+        0,
+        undefined,
+        {
+          companyId: scope.companyId,
+          unitId: canonical,
+          phone,
+          priceCents: offer.priceCents,
+          durationMinutes: offer.durationMinutes,
+          physicalUnitId: scope.unitId,
+          connectionId: scope.connectionId,
+          contactKey: scope.contactKey,
+          correlationId: scope.id,
+        },
+      );
+      if (request.status === 'CONFIRMED')
+        return 'A equipe já confirmou a sua solicitação.';
+      if (request.status !== 'REQUESTED')
+        return 'Essa solicitação foi encerrada. Posso consultar outros horários.';
+      return 'Recebemos sua solicitação. O agendamento aguarda a confirmação da equipe.';
+    } catch (error) {
+      if (error instanceof ForbiddenException)
+        return (
+          'Para concluir com sua conta, use ' +
+          this.bookingLink(
+            company.slug,
+            unit.isDefault ? undefined : unit.slug,
+          ) +
+          '.'
+        );
+      if (
+        error instanceof ConflictException ||
+        error instanceof BadRequestException
+      )
+        return 'A opção informada já não está disponível com os mesmos dados. Peça uma nova consulta de horários.';
+      throw error;
+    }
+  }
+
+  private bookingLink(slug: string, unitSlug?: string) {
+    const url = new URL(
+      '/agendar/' + encodeURIComponent(slug),
+      publicWebOrigin(),
+    );
+    if (unitSlug) url.searchParams.set('unit', unitSlug);
+    return url.href;
+  }
+
   private async whatsAppReply(
-    scope: { companyId: string; unitId: string },
+    scope: { companyId: string; unitId: string; contactKey?: string },
     decision: { tool: AiToolName; arguments: unknown },
   ) {
     const { company, settings, unit } = await this.assertWhatsAppActive(scope);
@@ -549,9 +810,20 @@ export class AssistantService {
       company.slug,
       unit.isDefault ? undefined : unit.slug,
     );
+    const hidden = new Set(
+      (
+        await this.db.service.findMany({
+          where: {
+            companyId: scope.companyId,
+            aiKnowledge: { path: ['visible'], equals: false },
+          },
+          select: { id: true },
+        })
+      ).map((item) => item.id),
+    );
+    catalog.services = catalog.services.filter((item) => !hidden.has(item.id));
     const bookingUrl = () =>
-      new URL('/agendar/' + encodeURIComponent(company.slug), publicWebOrigin())
-        .href;
+      this.bookingLink(company.slug, unit.isDefault ? undefined : unit.slug);
     if (decision.tool === 'knowledge') {
       const args = object(decision.arguments, ['itemName', 'question']);
       const name = string(args.itemName, 'itemName', 180);
@@ -639,25 +911,64 @@ export class AssistantService {
       hour: '2-digit',
       minute: '2-digit',
     });
-    const rows = professionals
-      .filter((person) => person.slots.length)
-      .slice(0, 5)
-      .map(
-        (person) =>
-          `• ${person.name}: ${person.slots
-            .slice(0, 5)
-            .map((slot) => time.format(new Date(slot)))
-            .join(', ')}`,
-      );
-    return rows.length
-      ? [
-          `Horários para ${service[0].name} em ${date.split('-').reverse().join('/')}:`,
-          ...rows,
-          'Consulte e envie sua solicitação em ' +
-            bookingUrl() +
-            '. Ela aguarda confirmação da equipe.',
-        ].join('\n')
-      : 'Não encontrei horários para esse serviço nessa data. Tem outro dia de preferência?';
+    const slots = professionals
+      .flatMap((person) =>
+        person.slots.slice(0, 3).map((startsAt) => ({
+          professionalId: person.id,
+          name: person.name,
+          startsAt,
+        })),
+      )
+      .slice(0, 15);
+    if (!slots.length)
+      return 'Não encontrei horários para esse serviço nessa data. Tem outro dia de preferência?';
+    const heading = `Horários para ${service[0].name} em ${date.split('-').reverse().join('/')}:`;
+    const rows = slots.map(
+      (slot, i) =>
+        `${i + 1}. ${slot.name} — ${time.format(new Date(slot.startsAt))}`,
+    );
+    if (!scope.contactKey)
+      return [
+        heading,
+        ...rows,
+        'Consulte e envie sua solicitação em ' + bookingUrl() + '.',
+      ].join('\n');
+    const code = randomBytes(6).toString('hex');
+    const offer = {
+      id: randomUUID(),
+      code,
+      expiresAt: Date.now() + 10 * 60000,
+      serviceId: service[0].id,
+      priceCents: service[0].priceCents,
+      durationMinutes: service[0].durationMinutes,
+      slots: slots.map(({ professionalId, startsAt }) => ({
+        professionalId,
+        startsAt,
+      })),
+    };
+    await this.db.aiWhatsAppContact.updateMany({
+      where: {
+        companyId: scope.companyId,
+        unitId: scope.unitId,
+        contactKey: scope.contactKey,
+        excluded: false,
+        human: false,
+      },
+      data: { bookingOffer: offer },
+    });
+    const terms = new URL('/termos', publicWebOrigin()).href;
+    const privacy = new URL('/privacidade', publicWebOrigin()).href;
+    const price = new Intl.NumberFormat('pt-BR', {
+      style: 'currency',
+      currency: 'BRL',
+    }).format(service[0].priceCents / 100);
+    return [
+      heading,
+      ...rows,
+      `${price} · ${service[0].durationMinutes} min.`,
+      `Após ler ${terms} e ${privacy}, responda por texto CONFIRMO ${code}-1 | Seu nome, trocando 1 pelo horário desejado.`,
+      'As opções expiram em 10 minutos. Ao confirmar, você autoriza receber o resultado deste pedido neste WhatsApp. A solicitação aguarda aprovação da equipe.',
+    ].join('\n');
   }
 
   private async classify<T>(
@@ -730,8 +1041,9 @@ export class AssistantService {
         _sum: { reservedCents: true },
       });
       if (
+        !this.provider.id.startsWith('OPENAI:') &&
         (aggregate._sum.reservedCents ?? 0) + upper >
-        settings.maxEstimatedCostCents
+          settings.maxEstimatedCostCents
       )
         throw new ForbiddenException('AI_COST_LIMIT');
       const count = await tx.aiToolAudit.count({
@@ -754,6 +1066,21 @@ export class AssistantService {
         'messages',
         count + sends,
       );
+      const reservedTokens = settings.maxInputTokens + settings.maxOutputTokens;
+      if (this.provider.id.startsWith('OPENAI:')) {
+        const subscription = await this.entitlements.current(
+          scope.companyId,
+          tx,
+        );
+        await reservePlatformBudget(
+          tx,
+          { companyId: scope.companyId, planId: subscription.plan.id },
+          {
+            cents: upper,
+            tokens: reservedTokens,
+          },
+        );
+      }
       const row = await tx.aiToolAudit.create({
         data: {
           companyId: scope.companyId,
@@ -765,6 +1092,7 @@ export class AssistantService {
           requestKey: key,
           requestHash,
           reservedCents: upper,
+          reservedTokens,
         },
       });
       return { row, settings, existing: false };
@@ -785,7 +1113,7 @@ export class AssistantService {
             ? AI_POLICY +
               ' ' +
               PROFESSIONAL_TRAINING +
-              ' Use greeting para saudações. Use availability apenas com nome do serviço e data explícita no formato AAAA-MM-DD. Para knowledge, preserve a pergunta da pessoa quando houver.'
+              ' Use greeting para saudações. Use availability apenas quando puder identificar o serviço e a data sem ambiguidade. Use AAAA-MM-DD. Para knowledge, preserve a pergunta da pessoa quando houver.'
             : AI_POLICY,
         untrustedMessage: message,
         maxInputTokens: reserved.settings.maxInputTokens,
@@ -812,6 +1140,13 @@ export class AssistantService {
         0,
         reserved.settings.maxOutputTokens,
       );
+      if (decision.usage.cachedInputTokens !== undefined)
+        integer(
+          decision.usage.cachedInputTokens,
+          'cachedInputTokens',
+          0,
+          decision.usage.inputTokens,
+        );
       if (decision.usage.estimatedCostCents !== null)
         integer(
           decision.usage.estimatedCostCents,
@@ -835,6 +1170,13 @@ export class AssistantService {
           inputTokens: decision.usage.inputTokens,
           outputTokens: decision.usage.outputTokens,
           estimatedCostCents: decision.usage.estimatedCostCents,
+          cachedInputTokens: decision.usage.cachedInputTokens,
+          pricingVersion: decision.usage.pricingVersion,
+          reservedTokens:
+            decision.usage.inputTokens + decision.usage.outputTokens,
+          ...(decision.usage.estimatedCostCents === null
+            ? {}
+            : { reservedCents: decision.usage.estimatedCostCents }),
           decision: safe,
         },
       });

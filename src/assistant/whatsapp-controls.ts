@@ -30,6 +30,10 @@ export class WhatsAppControls {
     await this.rights.assertFeature(actor.companyId, 'ai_assistant');
     const unit = await assertNewUnitOperation(this.db, actor, this.rights);
     const route = await routedUnit(this.db, actor.companyId);
+    const settings = await this.db.aiAssistantSettings.findUnique({
+      where: { companyId: actor.companyId },
+      select: { professionalApproval: true },
+    });
     const phone = query ? this.phone(query) : undefined;
     const contacts = await this.db.aiWhatsAppContact.findMany({
       where: {
@@ -44,6 +48,7 @@ export class WhatsAppControls {
     });
     return {
       routed: route?.id === unit.id,
+      professionalApproval: settings?.professionalApproval ?? false,
       routedUnit: route?.slug ?? null,
       contacts: contacts.map((row) => ({
         id: row.contactKey,
@@ -56,6 +61,30 @@ export class WhatsAppControls {
         ),
       })),
     };
+  }
+
+  async setProfessionalApproval(actor: Operator, input: unknown) {
+    const enabled = object(input, ['enabled']).enabled;
+    if (typeof enabled !== 'boolean')
+      throw new BadRequestException('Permissão inválida.');
+    return this.ops.change(actor, ['OWNER'], async (tx) => {
+      await this.rights.assertFeature(actor.companyId, 'ai_assistant', tx);
+      const changed = await tx.aiAssistantSettings.updateMany({
+        where: { companyId: actor.companyId },
+        data: { professionalApproval: enabled },
+      });
+      if (!changed.count)
+        throw new BadRequestException('Configure a Secretária IA primeiro.');
+      await tx.posAudit.create({
+        data: {
+          companyId: actor.companyId,
+          actorId: actor.userId,
+          action: 'AI_PROFESSIONAL_APPROVAL_POLICY',
+          detail: { enabled },
+        },
+      });
+      return { professionalApproval: enabled };
+    });
   }
 
   async assignRoute(actor: Operator) {

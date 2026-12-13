@@ -172,15 +172,15 @@ export class TenantBookingsController {
   }
 
   @Post('requests/:id/accept')
-  @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
+  @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST', 'PROFESSIONAL')
   accept(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string) {
-    return this.service.decide(req.tenant!.companyId, id, 'CONFIRMED',req.tenant!.unitId??null);
+    return this.service.decide(req.tenant!.companyId, id, 'CONFIRMED',req.tenant!.unitId??null,operator(req));
   }
 
   @Post('requests/:id/reject')
-  @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST')
+  @TenantRoles('OWNER', 'ADMIN', 'RECEPTIONIST', 'PROFESSIONAL')
   reject(@Req() req: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string) {
-    return this.service.decide(req.tenant!.companyId, id, 'REJECTED',req.tenant!.unitId??null);
+    return this.service.decide(req.tenant!.companyId, id, 'REJECTED',req.tenant!.unitId??null,operator(req));
   }
 
   @Get('services')

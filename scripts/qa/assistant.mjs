@@ -24,7 +24,7 @@ export async function runAssistantSmoke(root){
  }
  try{
   const owner=await login('A_OWNER');await owner.page.goto(identity.web+'/conta/configuracoes/inteligencia-artificial');
-  await expect(owner.page.getByRole('heading',{name:'Assistente no WhatsApp',exact:true})).toBeVisible();
+  await expect(owner.page.getByRole('heading',{name:'Atendimento automático',exact:true})).toBeVisible();
   await expect(owner.page.getByRole('checkbox',{name:'Ativar assistente quando o provedor estiver disponível',exact:true})).toBeDisabled();
   await expect(owner.page.getByText(/Integração remota pendente: nenhum provedor de IA está configurado/)).toBeVisible();
   await owner.page.getByLabel('Nome do assistente',{exact:true}).fill('Assistente fictício QA por unidade');
@@ -35,6 +35,18 @@ export async function runAssistantSmoke(root){
   const enabled=await owner.c.request.post(identity.api+'/assistant/settings',{data:{...saved.request().postDataJSON(),enabled:true}});
   if(enabled.status()!==503)throw Error('UNCONFIGURED_ASSISTANT_ENABLED');
   results.push({case:'REAL_SETTINGS_FORM_PRESERVES_DISABLED_UNCONFIGURED_REMOTE_PROVIDER',status:'PASS'});
+  await owner.page.getByRole('button',{name:'Editar treinamento',exact:true}).click();
+  await owner.page.getByLabel('Nome da secretária',{exact:true}).fill('Clara QA');
+  await owner.page.getByRole('button',{name:'Salvar treinamento',exact:true}).click();
+  await expect(owner.page.getByText('Treinamento salvo.',{exact:true})).toBeVisible();
+  const trained=await(await owner.c.request.get(identity.api+'/assistant/training')).json();
+  if(!trained.customized||trained.preferences.name!=='Clara QA')throw Error('ASSISTANT_TRAINING_NOT_SAVED');
+  await owner.page.getByRole('button',{name:'Editar treinamento',exact:true}).click();
+  await owner.page.getByRole('button',{name:'Restaurar padrão',exact:true}).click();
+  await expect(owner.page.getByText('Treinamento padrão restaurado.',{exact:true})).toBeVisible();
+  const restored=await(await owner.c.request.get(identity.api+'/assistant/training')).json();
+  if(restored.customized)throw Error('ASSISTANT_TRAINING_NOT_RESTORED');
+  results.push({case:'REAL_TRAINING_EDITOR_AND_RESTORE',status:'PASS'});
   const [probed]=await Promise.all([owner.page.waitForResponse(r=>r.url()===identity.api+'/assistant/tools'&&r.request().method()==='POST'),owner.page.getByRole('button',{name:'Verificar catálogo real pela ferramenta',exact:true}).click()]);
   if(probed.status()!==201)throw Error('ASSISTANT_CATALOG_UI_FAILED');
   const tool=await probed.json(),me=await(await owner.c.request.get(identity.api+'/auth/me')).json(),company=me.memberships.find(m=>m.company.id===me.selectedCompanyId).company;
@@ -42,7 +54,7 @@ export async function runAssistantSmoke(root){
   if(!tool.services.length||JSON.stringify(tool.services.map(s=>[s.id,s.priceCents]))!==JSON.stringify(canonical.services.map(s=>[s.id,s.priceCents])))throw Error('ASSISTANT_FACTS_NOT_CANONICAL');
   await expect(owner.page.getByText('Verificação local de ferramenta',{exact:false}).filter({hasText:'catalog'})).toBeVisible();
   const dash=await(await owner.c.request.get(identity.api+'/assistant/dashboard')).json();
-  if(dash.conversationsStarted!==null||dash.bookingsConfirmed!==null||dash.usage.some(u=>u.provider!=='TOOL_PROBE'||u._sum.estimatedCostCents!==null))throw Error('ASSISTANT_PROBE_CLAIMED_EXTERNAL_CONVERSATION_OR_COST');
+  if(dash.conversationsStarted!==null||dash.bookingsConfirmed!==null||dash.usage.some(u=>u.provider!=='TOOL_PROBE'||'estimatedCostCents' in u._sum))throw Error('ASSISTANT_PROBE_CLAIMED_EXTERNAL_CONVERSATION_OR_COST');
   for(const width of [320,360,375,390,430,768,1024,1366]){await owner.page.setViewportSize({width,height:900});if(await owner.page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('ASSISTANT_OVERFLOW_'+width);}
   await owner.page.screenshot({path:root+'/artifacts/assistant-settings.png',fullPage:true});
   results.push({case:'REAL_CATALOG_PROBE_CANONICAL_PRICES_NULL_EXTERNAL_METRICS_AND_EIGHT_WIDTHS',status:'PASS'});

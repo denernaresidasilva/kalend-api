@@ -8,6 +8,8 @@ import type { AiWhatsAppInbound } from '@prisma/client';
 import { EvolutionService } from '../communication/evolution.js';
 import { record } from '../communication/evolution-client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { EntitlementsService } from '../billing/entitlements.service.js';
+import { OPENAI_PRICING, reservePlatformBudget } from './platform-budget.js';
 import { AssistantService } from './assistant.service.js';
 import { OpenAiProvider } from './openai-provider.js';
 import {
@@ -27,6 +29,7 @@ export class WhatsAppTranscription {
     @Inject(AssistantService) private readonly assistant: AssistantService,
     @Inject(EvolutionService) private readonly evolution: EvolutionService,
     @Inject(WhatsAppInbox) private readonly inbox: WhatsAppInbox,
+    @Inject(EntitlementsService) private readonly rights: EntitlementsService,
   ) {}
 
   async run(job: AiWhatsAppInbound, phone: string, audioId: string) {
@@ -61,18 +64,6 @@ export class WhatsAppTranscription {
           );
           if (!(await this.inbox.canSend(job, tx)))
             throw new ForbiddenException('AI_AUDIO_SUPPRESSED');
-          const month = new Date();
-          month.setUTCDate(1);
-          month.setUTCHours(0, 0, 0, 0);
-          const { _sum } = await tx.aiToolAudit.aggregate({
-            where: { companyId: job.companyId, createdAt: { gte: month } },
-            _sum: { reservedCents: true },
-          });
-          if (
-            (_sum.reservedCents ?? 0) + reserve >
-            settings.maxEstimatedCostCents
-          )
-            throw new ForbiddenException('AI_COST_LIMIT');
           const prior = await tx.aiToolAudit.findFirst({
             where: {
               companyId: job.companyId,
@@ -90,6 +81,12 @@ export class WhatsAppTranscription {
           });
           if (daily >= settings.maxMessagesPerDay)
             throw new ForbiddenException('AI_AUDIO_LIMIT');
+          const subscription = await this.rights.current(job.companyId, tx);
+          await reservePlatformBudget(
+            tx,
+            { companyId: job.companyId, planId: subscription.plan.id },
+            { cents: reserve, tokens: 0 },
+          );
           return tx.aiToolAudit.create({
             data: {
               companyId: job.companyId,
@@ -97,7 +94,8 @@ export class WhatsAppTranscription {
               actorId: job.id,
               tool: 'TRANSCRIBE',
               status: 'RESERVED',
-              provider: 'OPENAI:whisper-1',
+              provider: 'OPENAI:' + OPENAI_PRICING.transcriptionModel,
+              pricingVersion: OPENAI_PRICING.version,
               reservedCents: reserve,
             },
           });
@@ -118,6 +116,7 @@ export class WhatsAppTranscription {
         data: {
           status: 'OK',
           estimatedCostCents: measured,
+          audioSeconds: result.duration,
           ...(measured !== null ? { reservedCents: measured } : {}),
         },
       });

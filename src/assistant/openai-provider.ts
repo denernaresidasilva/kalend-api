@@ -3,13 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { integer, object } from '../common/validation.js';
 import type { AiDecision, AiProvider, AiToolName } from './provider.js';
 
-const price = {
-  model: 'gpt-5.4-mini-2026-03-17',
-  version: '2026-12-13',
-  inputMicroUsd: 0.75,
-  cachedMicroUsd: 0.075,
-  outputMicroUsd: 4.5,
-};
+import { OPENAI_PRICING as price } from './platform-budget.js';
+
 const descriptions: Record<AiToolName, string> = {
   greeting:
     'Cumprimente ou pergunte como ajudar quando a pessoa ainda não formulou um pedido.',
@@ -100,7 +95,10 @@ export class OpenAiProvider implements AiProvider {
     const config = this.configuration();
     if (!config || process.env.KALEND_AI_WHATSAPP_AUDIO_ENABLED !== 'true')
       throw new ServiceUnavailableException('AI_AUDIO_PROVIDER_DISABLED');
-    return Math.ceil((Math.max(seconds, 1) * 0.006 * config.exchange) / 60);
+    return Math.ceil(
+      (Math.max(seconds, 1) * price.transcriptionUsdMinute * config.exchange) /
+        60,
+    );
   }
 
   async transcribe(audio: Buffer) {
@@ -113,7 +111,7 @@ export class OpenAiProvider implements AiProvider {
       new Blob([new Uint8Array(audio)], { type: 'audio/ogg' }),
       'message.ogg',
     );
-    body.set('model', 'whisper-1');
+    body.set('model', price.transcriptionModel);
     body.set('language', 'pt');
     body.set('response_format', 'verbose_json');
     const response = await fetch(
@@ -278,6 +276,8 @@ export class OpenAiProvider implements AiProvider {
       usage: {
         inputTokens,
         outputTokens,
+        cachedInputTokens: cached,
+        pricingVersion: price.version,
         estimatedCostCents: this.cost(
           inputTokens,
           cached,

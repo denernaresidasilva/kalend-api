@@ -15,6 +15,8 @@ export type AiDecision = {
   usage: {
     inputTokens: number;
     outputTokens: number;
+    cachedInputTokens?: number;
+    pricingVersion?: string;
     estimatedCostCents: number | null;
   };
 };

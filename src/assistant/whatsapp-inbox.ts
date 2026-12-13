@@ -1,3 +1,5 @@
+import { publicWebOrigin } from '../common/public-origin.js';
+import { platformBudgetLock } from './platform-budget.js';
 import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AiWhatsAppInbound, Prisma } from '@prisma/client';
@@ -283,6 +285,91 @@ export class WhatsAppInbox {
     );
   }
 
+  async bookingNotice(job: AiWhatsAppInbound) {
+    if (!job.bookingNoticeId) return null;
+    const [request, contact] = await Promise.all([
+      this.db.bookingRequest.findFirst({
+        where: {
+          id: job.bookingNoticeId,
+          companyId: job.companyId,
+          aiRequested: true,
+          status: { in: ['CONFIRMED', 'REJECTED'] },
+          company: { isActive: true, administrativeStatus: 'ACTIVE' },
+        },
+        select: {
+          status: true,
+          aiDelivery: true,
+          company: { select: { slug: true } },
+        },
+      }),
+      this.db.aiWhatsAppContact.findFirst({
+        where: {
+          companyId: job.companyId,
+          unitId: job.unitId,
+          contactKey: job.contactKey,
+          unit: { active: true, archivedAt: null, activatedAt: { not: null } },
+        },
+        select: {
+          phoneEncrypted: true,
+          unit: { select: { slug: true, isDefault: true } },
+        },
+      }),
+    ]);
+    const delivery = record(request?.aiDelivery);
+    if (
+      !request ||
+      !contact ||
+      delivery.consentVersion !== '2026-12-13.1' ||
+      delivery.unitId !== job.unitId ||
+      delivery.connectionId !== job.connectionId ||
+      delivery.contactKey !== job.contactKey
+    )
+      return null;
+    const phone = this.vault.decrypt(
+      contact.phoneEncrypted,
+      contactScope(job.companyId, job.unitId, job.contactKey),
+    );
+    const url = new URL(
+      '/agendar/' + encodeURIComponent(request.company.slug),
+      publicWebOrigin(),
+    );
+    if (!contact.unit.isDefault)
+      url.searchParams.set('unit', contact.unit.slug);
+    const text =
+      request.status === 'CONFIRMED'
+        ? 'A equipe confirmou o seu agendamento.'
+        : 'A equipe recusou a solicitação. Consulte outros horários disponíveis em ' +
+          url.href +
+          '.';
+    return { phone, text };
+  }
+
+  async canNotifyBooking(job: AiWhatsAppInbound, expectedPhone: string) {
+    const live = await this.db.aiWhatsAppInbound.findFirst({
+      where: {
+        id: job.id,
+        status: 'PROCESSING',
+        expiresAt: { gt: new Date() },
+        leaseUntil: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+    return !!live && (await this.bookingNotice(job))?.phone === expectedPhone;
+  }
+
+  async confirmBooking<T>(job: AiWhatsAppInbound, action: () => Promise<T>) {
+    return this.db.$transaction(
+      async (tx) => {
+        await platformBudgetLock(tx, 'READ');
+        await assistantPolicyLock(tx, job.companyId);
+        if (!(await this.canSend(job, tx)))
+          throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
+        return action();
+      },
+      { maxWait: 5000, timeout: 30000 },
+    );
+  }
+
   async dispatch<T>(
     job: AiWhatsAppInbound,
     authorize: (
@@ -292,6 +379,7 @@ export class WhatsAppInbox {
   ) {
     return this.db.$transaction(
       async (tx) => {
+        await platformBudgetLock(tx, 'READ');
         await assistantPolicyLock(tx, job.companyId);
         if (!(await this.canSend(job, tx)))
           throw new EvolutionFailure('AI_REPLY_SUPPRESSED');

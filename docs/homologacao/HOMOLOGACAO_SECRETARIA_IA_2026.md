@@ -80,3 +80,41 @@ com reserva de custo e registro de duração faturável separado. O adaptador
 envia texto para o restante do fluxo e não grava bytes de áudio no banco.
 A habilitação exige `KALEND_AI_WHATSAPP_AUDIO_ENABLED=true`.
 [API de transcrição](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create).
+
+## Solicitações, aprovação e gestão central
+
+A consulta pode apresentar opções numeradas com código de uso restrito à
+conversa e validade de dez minutos. A cliente lê os termos e a política de
+privacidade e confirma por texto, com o próprio nome. Áudio não autoriza a
+criação. A rota existente de solicitação continua responsável pela
+revalidação, conflitos, idempotência e janela de reserva. Contas que exigem
+autenticação continuam usando a agenda autenticada.
+
+A decisão usa os endpoints existentes. A proprietária habilita explicitamente
+a atribuição à profissional. A API confere empresa, unidade, vínculo ativo
+e titularidade de todos os itens. O resultado usa a mesma conexão e se limita
+ao consentimento daquela solicitação. Para pedidos recusados, a mensagem
+oferece a agenda para procurar outros horários. Os demais eventos
+transacionais seguem as regras existentes.
+
+O Super Admin configura a ativação do provedor, orçamento global, teto por
+empresa e franquias mensais por plano. O painel mostra uso por provedor e
+unidade, tokens em cache, segundos de áudio e custos medidos ou reservados. A
+margem exibida usa o preço mensal do plano menos o custo estimado de IA e não
+corresponde a faturamento líquido. Os limites são aplicados antes da chamada
+externa. A Central de Logs exporta somente campos operacionais, sem telefone,
+conversa ou credencial. O simulador consulta catálogo e agenda: não envia
+mensagens nem consome o provedor.
+
+### Evidências da candidata
+
+- 1.069 unitários da API, 261 HTTP E2E na rodada completa e 88 casos PostgreSQL
+  da suíte operacional, incluindo orçamento concorrente e solicitação da IA.
+- 461 testes Web, sete testes de release Web, 20 testes de release da API,
+  TypeScript, lint e builds.
+- Restauração efêmera do ledger DEV 66, com 129 tabelas. As cinco migrations
+  aditivas chegaram ao ledger 71 com esquema e checksums revisados. A captura
+  real de kalend_dev ocorre no Actions antes do DDL, usando a conta e o papel DEV.
+- Commits iniciais API `662ac66`, `112ba08`, `7ac206b` e `32f38f4`.
+  Web `52d3bb9` e `b1dfb57`. A homologação operacional externa permanece
+  pendente de configuração autorizada da conta, instância e contatos QA.

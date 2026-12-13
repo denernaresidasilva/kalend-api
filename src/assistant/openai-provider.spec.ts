@@ -65,7 +65,13 @@ describe('OpenAI assistant provider', () => {
     await expect(provider.decide(input)).resolves.toEqual({
       tool: 'catalog',
       arguments: {},
-      usage: { inputTokens: 120, outputTokens: 80, estimatedCostCents: 1 },
+      usage: {
+        inputTokens: 120,
+        outputTokens: 80,
+        cachedInputTokens: 20,
+        pricingVersion: '2026-12-13',
+        estimatedCostCents: 1,
+      },
     });
     const [url, options] = fetcher.mock.calls[0];
     expect(url).toBe('https://api.openai.com/v1/chat/completions');
@@ -108,4 +114,18 @@ describe('OpenAI assistant provider', () => {
       'AI_PROVIDER_INVALID_TOOL',
     );
   });
+});
+
+it('transcribes through a separate fixed endpoint with a controlled provider and duration-based cost', async () => {
+  configure();
+  vi.stubEnv('KALEND_AI_WHATSAPP_AUDIO_ENABLED', 'true');
+  const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    text: 'Quero um horário.', usage: { type: 'duration', seconds: 12 },
+  })));
+  vi.stubGlobal('fetch', fetcher);
+  const provider = new OpenAiProvider();
+  await expect(provider.transcribe(Buffer.from('mock media'))).resolves.toEqual({ text: 'Quero um horário.', duration: 12 });
+  expect(fetcher.mock.calls[0][0]).toBe('https://api.openai.com/v1/audio/transcriptions');
+  expect(fetcher.mock.calls[0][1].body.get('model')).toBe('whisper-1');
+  expect(provider.transcriptionCost(12)).toBe(1);
 });

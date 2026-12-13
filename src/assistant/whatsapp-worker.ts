@@ -50,6 +50,24 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
     if (!job) return;
     let status: Parameters<WhatsAppInbox['finish']>[1] = 'SUPPRESSED';
     try {
+      if (job.bookingNoticeId) {
+        const notice = await this.inbox.bookingNotice(job);
+        if (!notice || !assistantWhatsAppQa(job.companyId, notice.phone))
+          return;
+        await this.evolution.sendAssistantReply(
+          job.companyId,
+          job.connectionId,
+          notice.phone,
+          notice.text,
+          async (send) => {
+            if (!(await this.inbox.canNotifyBooking(job, notice.phone)))
+              throw new EvolutionFailure('AI_REPLY_SUPPRESSED');
+            return send();
+          },
+        );
+        status = 'REPLIED';
+        return;
+      }
       const inbound = this.inbox.read(job);
       const { phone } = inbound;
       if (
@@ -62,7 +80,13 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
           ? inbound.text
           : await this.transcription?.run(job, phone, inbound.audioId);
       if (!text) return;
-      const reply = await this.assistant.interpretWhatsApp(job, text);
+      const reply = /^CONFIRMO\b/iu.test(text)
+        ? inbound.kind === 'AUDIO'
+          ? 'Para registrar a solicitação, confirme por texto usando o código e o seu nome.'
+          : await this.inbox.confirmBooking(job, () =>
+              this.assistant.confirmWhatsApp(job, phone, text),
+            )
+        : await this.assistant.interpretWhatsApp(job, text);
       await this.evolution.sendAssistantReply(
         job.companyId,
         job.connectionId,

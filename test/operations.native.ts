@@ -1105,7 +1105,7 @@ it('authenticates Evolution text, deduplicates deliveries, serializes conversati
     expect(pending.payloadEncrypted).not.toContain('serviços');
     const worker = new WhatsAppWorker(inbox, ai, evolution);
     await Promise.all([worker.processNext(), worker.processNext()]);
-    expect(provider.decide).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(provider.decide)).toHaveBeenCalledTimes(1);
     expect(sendTextMessage).toHaveBeenCalledExactlyOnceWith(body.instance, '5511999990001', expect.stringContaining(a.service.name));
     expect(await db.aiWhatsAppInbound.findFirst()).toMatchObject({ status: 'REPLIED', payloadEncrypted: null });
     expect(await db.aiToolAudit.findFirst({ where: { provider: provider.id } })).toMatchObject({
@@ -1168,4 +1168,66 @@ it('keeps training and visibility scoped and builds grounded answers from live c
   expect(reply).toContain('23,00');
   await training.save(actor(), { restore: true });
   expect(await training.get(actor())).toMatchObject({ customized: false, preferences: DEFAULT_TRAINING });
+});
+
+it('records an opted-in WhatsApp request once and restricts professional decisions to enabled policy and own appointment', async () => {
+  await aiPlan();
+  const provider: AiProvider = {
+    id: 'QA_CALENDAR', available: () => true, upperBoundCostCents: () => 2,
+    decide: async () => ({ tool: 'availability', arguments: { serviceName: a.service.name, date: startsAt.toISOString().slice(0, 10) },
+      usage: { inputTokens: 10, outputTokens: 10, estimatedCostCents: 1 } }),
+  };
+  const ai = assistant(provider);
+  const entitlement = new EntitlementsService(db as never);
+  const vault = new SecretVault();
+  vi.stubEnv('GATEWAY_ENCRYPTION_KEY', 'cd'.repeat(32));
+  vi.stubEnv('BILLING_PUBLIC_WEB_URL', 'https://dev.kalend.tech');
+  try {
+    await ai.settings(actor(), aiSettings({ enabled: true }));
+    const unit = await db.businessUnit.findFirstOrThrow({ where: { companyId: a.id, isDefault: true } });
+    const controls = new WhatsAppControls(db as never, ops, entitlement, vault);
+    const phone = '+5511999990001';
+    await controls.updateContact(actor(), { phone, action: 'TAKE_OVER' });
+    await controls.updateContact(actor(), { phone, action: 'RESUME' });
+    const contact = await db.aiWhatsAppContact.findFirstOrThrow({ where: { unitId: unit.id } });
+    const context = { companyId: a.id, unitId: unit.id, contactKey: contact.contactKey, id: randomUUID(), connectionId: randomUUID() };
+    const quote = await ai.interpretWhatsApp(context, 'Quais horários estão livres?');
+    const code = /CONFIRMO ([a-f0-9]{12})-1/.exec(quote)?.[1];
+    expect(code).toBeDefined();
+    expect(quote).toContain('https://dev.kalend.tech/termos');
+    expect(await db.bookingRequest.count()).toBe(0);
+    const confirm = `CONFIRMO ${code}-1 | Pessoa QA`;
+    await expect(ai.confirmWhatsApp(context, phone, confirm)).resolves.toContain('aguarda');
+    await expect(ai.confirmWhatsApp(context, phone, confirm)).resolves.toContain('aguarda');
+    const request = await db.bookingRequest.findFirstOrThrow({ include: { items: true } });
+    expect(request).toMatchObject({ status: 'REQUESTED', aiRequested: true });
+    expect(await db.bookingRequest.count()).toBe(1);
+    const assigned = request.items[0].professionalId === a.profiles[0].id ? 1 : 2;
+    await expect(bookings.decide(a.id, request.id, 'CONFIRMED', null, actor(a, assigned))).rejects.toThrow('não autorizada');
+    await controls.setProfessionalApproval(actor(), { enabled: true });
+    await expect(bookings.decide(a.id, request.id, 'CONFIRMED', null, actor(a, assigned === 1 ? 2 : 1))).rejects.toThrow('não autorizada');
+    await expect(bookings.decide(a.id, request.id, 'CONFIRMED', null, actor(a, assigned))).resolves.toMatchObject({ status: 'CONFIRMED' });
+    expect(await db.aiWhatsAppInbound.count({ where: { bookingNoticeId: request.id } })).toBe(1);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+import { reservePlatformBudget } from '../src/assistant/platform-budget.js';
+import { withBillingConflictRetry } from '../src/billing/transaction-conflict.js';
+
+it('reserves the central budget once across different companies with concurrent OpenAI usage', async () => {
+  const plans = await db.subscription.findMany({ where: { companyId: { in: [a.id, b.id] } } });
+  await db.aiPlatformSettings.upsert({
+    where: { key: 'GLOBAL' },
+    create: { enabled: true, maxCostCents: 3, companyDefaultTokens: 5000 },
+    update: { enabled: true, maxCostCents: 3, companyDefaultTokens: 5000 },
+  });
+  await db.aiCompanyBudget.createMany({ data: plans.map(row => ({ companyId: row.companyId, maxCostCents: 3 })) });
+  const results = await Promise.allSettled(plans.map(plan => withBillingConflictRetry(() => db.$transaction(async tx => {
+    await reservePlatformBudget(tx, plan, { cents: 2, tokens: 4000 });
+    return tx.aiToolAudit.create({ data: { companyId: plan.companyId, actorId: randomUUID(),
+      provider: 'OPENAI:QA_CONTROLLED', tool: 'CLASSIFY', status: 'RESERVED', reservedCents: 2, reservedTokens: 4000 } });
+  }, { isolationLevel: 'Serializable' }))));
+  expect(results.filter(row => row.status === 'fulfilled')).toHaveLength(1);
+  expect(await db.aiToolAudit.count({ where: { provider: 'OPENAI:QA_CONTROLLED' } })).toBe(1);
+  await db.aiPlatformSettings.deleteMany();
 });
