@@ -96,6 +96,7 @@ export function authDatabase(passwordHash: string) {
     passwordHash: user.passwordHash,
   });
   const db = {
+    publicSignupConsent: { findFirst: async () => null },
     company: {
       findUnique: vi.fn(
         async ({ where }) =>

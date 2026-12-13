@@ -434,6 +434,13 @@ model PublicSignupConsent {
   marketingConsentedAt   DateTime?
   attribution             Json?
   source                 String   @default("PUBLIC_LP")
+  requestId               String?  @unique @db.Uuid
+  trialSubscriptionId     String?  @db.Uuid
+  signupPlanId            String?  @db.Uuid
+  offerId                 String?  @db.Uuid
+  offer                   TrialOffer? @relation(fields: [offerId], references: [id], onDelete: Restrict)
+  trialEndAction          String?
+  checkoutTarget          String?
   user                   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   company                Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -469,6 +476,7 @@ model Plan {
   subscriptions Subscription[]
   payments      Payment[]
   addonOffers   SaasAddonOffer[]
+  trialOffers   TrialOffer[]
   changeTargets SaasAmendment[]
 
   createdAt DateTime @default(now())
@@ -2557,4 +2565,57 @@ model SaasAmendment {
   @@unique([paymentId, companyId])
   @@index([subscriptionId, endsAt])
   @@index([companyId, createdAt])
+}
+
+model SystemPage {
+  id String @id @default(uuid()) @db.Uuid
+  key String @unique
+  draft Json
+  published Json?
+  visible Boolean @default(true)
+  version Int @default(1)
+  publishedAt DateTime?
+  updatedAt DateTime @updatedAt
+  revisions SystemPageRevision[]
+}
+
+model SystemPageRevision {
+  id String @id @default(uuid()) @db.Uuid
+  pageId String @db.Uuid
+  page SystemPage @relation(fields: [pageId], references: [id], onDelete: Restrict)
+  number Int
+  content Json
+  actorId String @db.Uuid
+  createdAt DateTime @default(now())
+  @@unique([pageId, number])
+}
+
+model TrialOffer {
+  id String @id @default(uuid()) @db.Uuid
+  planId String @db.Uuid
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  name String
+  days Int
+  startsAt DateTime
+  endsAt DateTime?
+  enabled Boolean @default(false)
+  maxActivations Int?
+  activations Int @default(0)
+  endAction String
+  checkoutTarget String
+  updatedAt DateTime @updatedAt
+  signups PublicSignupConsent[]
+  @@index([planId, startsAt])
+}
+
+model CommercialEvent {
+  id String @id @default(uuid()) @db.Uuid
+  kind String
+  subjectId String @db.Uuid
+  correlationId String @db.Uuid
+  environment GatewayEnvironment?
+  createdAt DateTime @default(now())
+  @@unique([kind, subjectId])
+  @@index([correlationId, createdAt])
+  @@index([createdAt])
 }

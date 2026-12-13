@@ -20,6 +20,7 @@ export default defineConfig({
       'test/password-security.native.ts',
       'test/operations.native.ts',
       'test/entitlement-native.native.ts',
+      'test/system-pages.native.ts',
       'test/release-access.native.ts',
       'test/entitlement-backfill.e2e-spec.ts',
     ],

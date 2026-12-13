@@ -118,5 +118,35 @@
       "count": 80,
       "digest": "0b0df1b732905ffbc9113277b96435a031feb48629b65cba890c44f37d2d32ed"
     }
+  },
+  "86c81a77fcef87f3a57d5fbdc7872a0e9c7525633b277a36252b797f98d769d1": {
+    "column": {
+      "count": 1275,
+      "digest": "1d6cc22789bfae6a85c3a8d025e2e2aa78245eef1d531f586846e3fdf75050ec"
+    },
+    "constraint": {
+      "count": 523,
+      "digest": "3c8bbea4eb37bec568596633acbddf8f539e87c8aa4a1e336e0b406c1e2cba25"
+    },
+    "enum": {
+      "count": 26,
+      "digest": "5efcbaa481eee3bdfe6953ebf2d20656ae59039a826ec7cb9d502053f8cb0591"
+    },
+    "index": {
+      "count": 437,
+      "digest": "4c535b771d0dca518dd5cfc1d2a27c1d2852cb089b065975854c1966ee57bea7"
+    },
+    "relation": {
+      "count": 566,
+      "digest": "9a37b2627263057fbe563cf6ef9548fdfdbe5f142c5457afa27443b91ed09022"
+    },
+    "routine": {
+      "count": 45,
+      "digest": "0581aca0e309c221d6940a234c17fd9db03bc6a518e176a6fac5cfe6d4501219"
+    },
+    "trigger": {
+      "count": 83,
+      "digest": "38ad5b7fada91e3e587c4400e981e733129e9f0348c864d6428d7cc61988c6cf"
+    }
   }
 }

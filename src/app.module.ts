@@ -1,3 +1,4 @@
+import { SystemPagesModule } from './system-pages/system-pages.module.js';
 import {UnitsModule} from './units/units.module.js';
 import {IntakeModule} from './intake/intake.module.js';
 import {ResourcesModule} from './resources/resources.module.js';
@@ -30,6 +31,7 @@ import { BookingsModule } from './bookings/bookings.module.js';
 @Module({
   imports: [
     AdministrativeAuditModule,
+    SystemPagesModule,
     CampaignsModule,
     IntelligenceModule,
     ReviewsModule,

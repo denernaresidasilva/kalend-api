@@ -15,19 +15,22 @@ import { object, uuid } from './validation.js';
 export class AdministrativeAuditController {
   constructor(@Inject(PrismaService) private readonly db: PrismaService) {}
   @Get() async list(@Query() input: Record<string, string>) {
-    const q = object(input, ['companyId', 'cursor']);
+    const q = object(input, ['companyId', 'cursor', 'correlationId']);
     const companyId = q.companyId === undefined ? undefined : uuid(q.companyId);
+    const correlationId = q.correlationId === undefined ? undefined : uuid(q.correlationId);
     const cursor =
       q.cursor === undefined
         ? null
         : await this.db.administrativeAudit.findUnique({
             where: { id: uuid(q.cursor) },
           });
-    if (q.cursor && (!cursor || (companyId && cursor.companyId !== companyId)))
+    if (q.cursor && (!cursor || (companyId && cursor.companyId !== companyId) ||
+      (correlationId && cursor.entityId !== correlationId)))
       throw new BadRequestException('Cursor inválido.');
     const entries = await this.db.administrativeAudit.findMany({
       where: {
         ...(companyId ? { companyId } : {}),
+        ...(correlationId ? { entityId: correlationId } : {}),
         ...(cursor
           ? {
               OR: [

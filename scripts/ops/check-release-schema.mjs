@@ -25,7 +25,7 @@ const target = nativeTarget();
 const client = new Client({ connectionString: target.connectionString });
 const report = process.argv.includes('--report');
 const files = migrationFiles('prisma/migrations');
-const baselineCount = 64;
+const baselineCount = 65;
 const scratch = join(target.directory, 'schema-check');
 const env = {
   ...process.env,

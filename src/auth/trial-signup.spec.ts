@@ -9,6 +9,7 @@ import { parseLoginDto } from './auth.dto.js';
 function setup() {
   const now = new Date();
   const tx = {
+    trialOffer: { count: vi.fn().mockResolvedValue(0) },
     plan: { findFirst: vi.fn().mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: 'Essencial', trialDays: 7 }) },
     user: {
       findFirst: vi.fn().mockResolvedValue(null),

@@ -26,6 +26,7 @@ function setup(status: string | null, offset = 0, entitled = false) {
         .mockResolvedValueOnce(entitled ? sub : null)
         .mockResolvedValue(sub),
     },
+    publicSignupConsent: { findFirst: vi.fn().mockResolvedValue(null) },
     payment: { findFirst: vi.fn().mockResolvedValue(null) },
   };
   const plans = { findPublic: vi.fn().mockResolvedValue([]) };

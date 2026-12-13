@@ -129,6 +129,12 @@ export class RegularizationService {
           orderBy: { createdAt: 'desc' },
         })
       : null;
+    const enrollment = managesBilling && (!last || trialExpired)
+      ? await this.prisma.publicSignupConsent.findFirst({
+          where: { companyId, signupPlanId: { not: null } },
+          select: { signupPlanId: true, trialEndAction: true, checkoutTarget: true },
+        })
+      : null;
     return {
       serverNow: now.toISOString(),
       context: {
@@ -166,6 +172,7 @@ export class RegularizationService {
           ? 'TRIAL_EXPIRED'
           : 'PAYMENT_REQUIRED',
       trialExpired,
+      ...(enrollment ? { recommendedPlanId: enrollment.signupPlanId, trialEndAction: enrollment.trialEndAction, checkoutTarget: enrollment.checkoutTarget } : {}),
       recoverySubscriptionId: recovery?.id ?? null,
       recoveryQuote: recovery && recoveryGateway && recovery.expectedAmountCents !== null
         ? { ...recoveryGateway, planId: recovery.planId,

@@ -40,8 +40,16 @@ export async function maintain(db: PrismaService) {
       await tx.$executeRaw`DELETE FROM "IntakeResponsePayload" p WHERE p."responseId" IN (SELECT q."responseId" FROM "IntakeResponsePayload" q JOIN "IntakeResponse" r ON r.id=q."responseId" AND r."companyId"=q."companyId" WHERE r."expiresAt"<=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') ORDER BY r."expiresAt" LIMIT 1000 FOR UPDATE OF q SKIP LOCKED)`;
     const expiredTeamInvitations=await tx.$executeRaw`UPDATE "TeamInvitation" SET "tokenEncrypted"=NULL,"deliveryStatus"=CASE WHEN "deliveryStatus" IN ('PENDING','SENDING') THEN 'CANCELLED' ELSE "deliveryStatus" END WHERE id IN (SELECT id FROM "TeamInvitation" WHERE "expiresAt"<=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AND "tokenEncrypted" IS NOT NULL LIMIT 1000 FOR UPDATE SKIP LOCKED)`;
     const oldTeamInvitations=await tx.$executeRaw`DELETE FROM "TeamInvitation" WHERE id IN (SELECT id FROM "TeamInvitation" WHERE "expiresAt"<(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')-INTERVAL '90 days' LIMIT 1000 FOR UPDATE SKIP LOCKED)`;
+    const expiredCommercialTelemetry = await tx.$executeRaw`
+      DELETE FROM "CommercialEvent" WHERE id IN (
+        SELECT id FROM "CommercialEvent"
+        WHERE kind IN ('VISIT','BUY_CLICK','TRIAL_CLICK','SIGNUP_STARTED')
+          AND "createdAt" < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '90 days'
+        ORDER BY "createdAt" LIMIT 1000 FOR UPDATE SKIP LOCKED
+      )
+    `;
     return {
-      expiredTeamInvitations,oldTeamInvitations,
+      expiredTeamInvitations,oldTeamInvitations,expiredCommercialTelemetry,
       expiredIntakePayloads,
       rateLimits,
       expiredLinks,

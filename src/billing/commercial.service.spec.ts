@@ -248,6 +248,7 @@ describe('commercial access', () => {
             trialEndsAt: new Date(0),
           }),
       },
+      publicSignupConsent: { findFirst: vi.fn().mockResolvedValue(null) },
       payment: { findFirst: vi.fn().mockResolvedValue(null) },
     };
     const service = new RegularizationService(
@@ -327,7 +328,7 @@ describe('commercial access', () => {
     },
   );
   it('public catalog filters private/inactive plans and selects commercial fields', async () => {
-    const db = { plan: { findMany: vi.fn() } };
+    const db = { plan: { findMany: vi.fn().mockResolvedValue([]) } };
     await new PlansService(db as never).findPublic();
     expect(db.plan.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

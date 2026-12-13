@@ -27,6 +27,9 @@ import {
   SESSION_SECONDS,
   AuthConfig,
 } from './auth.config.js';
+import { reserveOffer } from '../system-pages/trial-offers.js';
+import { signupEvents } from '../system-pages/commercial-events.js';
+import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
 import { AuthRateLimit } from './auth-rate-limit.service.js';
 import { boolean, object, string, uuid } from '../common/validation.js';
 import type { AuthIdentity } from './auth.types.js';
@@ -162,7 +165,7 @@ export class AuthService {
   async trialSignup(input: unknown, ip: string, loginUrl: string | undefined) {
     const data = object(input, [
       'companyName', 'ownerName', 'whatsapp', 'email', 'password',
-      'confirmPassword', 'planId', 'acceptTerms', 'marketingConsent', 'website', 'attribution',
+      'confirmPassword', 'planId', 'acceptTerms', 'marketingConsent', 'website', 'attribution', 'offerId', 'requestId', 'mode',
     ]);
     const companyName = string(data.companyName, 'companyName', 120);
     const ownerName = string(data.ownerName, 'ownerName', 120);
@@ -171,6 +174,12 @@ export class AuthService {
     const password = typeof data.password === 'string' && data.password.length <= 128 ? data.password : '';
     const confirmPassword = typeof data.confirmPassword === 'string' && data.confirmPassword.length <= 128 ? data.confirmPassword : '';
     const planId = uuid(data.planId);
+    const requestId = data.requestId === undefined ? undefined : uuid(data.requestId);
+    const offerId = data.offerId === undefined ? undefined : uuid(data.offerId);
+    const paid = data.mode === 'PAID';
+    if ((data.mode !== undefined && data.mode !== 'PAID' && data.mode !== 'TRIAL') ||
+        (paid && (!requestId || offerId)))
+      throw new ForbiddenException('PUBLIC_SIGNUP_REJECTED');
     const rawPhone = string(data.whatsapp, 'whatsapp', 32);
     const attribution: Record<string, string> = {};
     if (data.attribution !== undefined) {
@@ -201,16 +210,48 @@ export class AuthService {
 
     await this.limiter.consume('public-trial-ip', ip, 5, 3600);
     await this.limiter.consume('public-trial-email', rawEmail, 3, 86400);
+    const replay = async () => {
+      if (!requestId) return null;
+      const previous = await this.prisma.publicSignupConsent.findUnique({
+        where: { requestId },
+        select: {
+          source: true, trialSubscriptionId: true, offerId: true, signupPlanId: true,
+          user: { select: { id: true, name: true, email: true, passwordHash: true, isActive: true } },
+          company: { select: { id: true, name: true, slug: true, administrativeStatus: true } },
+        },
+      });
+      if (!previous) return null;
+      if (previous.user.email !== rawEmail || !previous.user.isActive ||
+          previous.company.administrativeStatus !== 'ACTIVE' || previous.signupPlanId !== planId ||
+          (previous.source === 'PUBLIC_PURCHASE') !== paid || (previous.offerId ?? undefined) !== offerId ||
+          !await bcrypt.compare(password, previous.user.passwordHash))
+        throw new ForbiddenException('PUBLIC_SIGNUP_REJECTED');
+      const subscription = previous.trialSubscriptionId
+        ? await this.prisma.subscription.findFirst({
+            where: { id: previous.trialSubscriptionId, companyId: previous.company.id, planId },
+            select: { id: true, status: true, trialStartedAt: true, trialEndsAt: true },
+          })
+        : null;
+      if (!paid && !subscription) throw new ForbiddenException('PUBLIC_SIGNUP_REJECTED');
+      return {
+        user: { id: previous.user.id, email: previous.user.email, name: previous.user.name },
+        company: { id: previous.company.id, name: previous.company.name, slug: previous.company.slug },
+        subscription,
+      };
+    };
+    const previous = await replay();
+    if (previous) return previous;
     const passwordHash = await bcrypt.hash(password, 12);
-    const now = new Date();
     const randomSuffix = randomBytes(4).toString('hex');
     const baseSlug = companyName.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
       .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
     const slug = `${baseSlug || 'empresa'}-${randomSuffix}`;
-    try {
-      return await this.prisma.$transaction(async (tx) => {
+    const create = () => this.prisma.$transaction(async (tx) => {
+        const now = new Date();
         const plan = await tx.plan.findFirst({
-          where: { id: planId, isActive: true, isPublic: true, trialEnabled: true, trialDays: { gt: 0, lte: 365 } },
+          where: { id: planId, isActive: true, isPublic: true,
+            ...(paid ? { monthlyPriceCents: { gt: 0 } } : { trialEnabled: true,
+              ...(offerId ? {} : { trialDays: { gt: 0, lte: 365 } }) }) },
           select: { id: true, name: true, trialDays: true },
         });
         if (!plan) throw new ForbiddenException('PUBLIC_SIGNUP_REJECTED');
@@ -221,21 +262,22 @@ export class AuthService {
           select: { id: true },
         });
         if (existingUser) throw new ForbiddenException('PUBLIC_SIGNUP_REJECTED');
+        const offer = paid ? null : await reserveOffer(tx, plan.id, offerId, now);
         const user = await tx.user.create({
           data: { name: ownerName, email: rawEmail, phone, passwordHash, isActive: true, isSuperAdmin: false },
           select: { id: true, name: true, email: true },
         });
         const company = await tx.company.create({
-          data: { name: companyName.trim(), slug, status: 'TRIAL', administrativeStatus: 'ACTIVE', isActive: true, timezone: 'America/Sao_Paulo' },
+          data: { name: companyName.trim(), slug, status: paid ? 'SUSPENDED' : 'TRIAL', administrativeStatus: 'ACTIVE', isActive: !paid, timezone: 'America/Sao_Paulo' },
           select: { id: true, name: true, slug: true },
         });
         await tx.membership.create({ data: { userId: user.id, companyId: company.id, role: 'OWNER', isActive: true } });
         const trialEndsAt = new Date(now);
-        trialEndsAt.setUTCDate(trialEndsAt.getUTCDate() + plan.trialDays);
+        trialEndsAt.setUTCDate(trialEndsAt.getUTCDate() + (offer?.days ?? plan.trialDays));
         const trialEndLabel = new Intl.DateTimeFormat('pt-BR', {
           dateStyle: 'long', timeZone: 'America/Sao_Paulo',
         }).format(trialEndsAt);
-        const subscription = await tx.subscription.create({
+        const subscription = paid ? null : await tx.subscription.create({
           data: { companyId: company.id, planId: plan.id, status: 'TRIALING', billingInterval: 'MONTHLY', trialStartedAt: now, trialEndsAt, gateway: 'MANUAL' },
           select: { id: true, status: true, trialStartedAt: true, trialEndsAt: true },
         });
@@ -246,9 +288,13 @@ export class AuthService {
             acceptedAt: now, marketingOptIn: data.marketingConsent === true,
             marketingConsentedAt: data.marketingConsent === true ? now : null,
             attribution: Object.keys(attribution).length ? attribution : undefined,
+            requestId, trialSubscriptionId: subscription?.id, offerId: offer?.id, signupPlanId: plan.id,
+            source: paid ? 'PUBLIC_PURCHASE' : 'PUBLIC_LP',
+            trialEndAction: offer?.endAction, checkoutTarget: offer?.checkoutTarget,
           },
         });
-        await tx.globalCommunicationOutbox.create({
+        if (requestId) await signupEvents(tx, requestId, !paid);
+        if (!paid) await tx.globalCommunicationOutbox.create({
           data: {
             scope: 'GLOBAL', event: 'OWNER_WELCOME', businessKey: `owner-welcome:${company.id}`,
             companyId: company.id, userId: user.id,
@@ -262,8 +308,16 @@ export class AuthService {
           },
         });
         return { user, company, subscription };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    try {
+      return await (requestId ? withBillingConflictRetry(async () => (await replay()) ?? create()) : create());
     } catch (error) {
+      const existing = await replay();
+      if (existing) return existing;
+      if (requestId) await this.prisma.commercialEvent.createMany({
+        data: [{ kind: 'SIGNUP_ERROR', subjectId: requestId, correlationId: requestId }],
+        skipDuplicates: true,
+      }).catch(() => undefined);
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         (error.code === 'P2002' || error.code === 'P2034')

@@ -1,3 +1,4 @@
+import { availableOffer } from '../system-pages/trial-offers.js';
 import { assertGrantActor } from '../billing/admin-grant.js';
 import { administrativeAudit } from '../common/administrative-audit.js';
 import { withBillingConflictRetry } from '../billing/transaction-conflict.js';
@@ -65,7 +66,7 @@ export class PlansService {
   }
 
   async findPublic() {
-    return this.prisma.plan.findMany({
+    const rows = await this.prisma.plan.findMany({
       where: { isActive: true, isPublic: true },
       select: {
         id: true,
@@ -85,6 +86,15 @@ export class PlansService {
         maxMessages: true,
         isActive: true,
         isPublic: true,
+        addonOffers: {
+          where: { enabled: true },
+          select: { id: true, name: true, billingInterval: true, unitPriceCents: true, maxQuantity: true },
+          orderBy: [{ name: 'asc' }, { billingInterval: 'asc' }],
+        },
+        trialOffers: {
+          select: { id: true, name: true, days: true, enabled: true, startsAt: true, endsAt: true, activations: true, maxActivations: true },
+          orderBy: [{ startsAt: 'desc' }, { id: 'asc' }],
+        },
         features: {
           where: { enabled: true },
           select: { id: true, code: true, name: true, enabled: true },
@@ -92,6 +102,16 @@ export class PlansService {
         },
       },
       orderBy: [{ displayOrder: 'asc' }, { monthlyPriceCents: 'asc' }],
+    });
+    const now = new Date();
+    return rows.map(({ trialOffers, ...plan }) => {
+      const offer = plan.trialEnabled ? trialOffers.find(row => availableOffer(row, now)) : undefined;
+      return {
+        ...plan,
+        trialEnabled: trialOffers.length ? Boolean(offer) : plan.trialEnabled,
+        trialDays: offer?.days ?? (trialOffers.length ? 0 : plan.trialDays),
+        trialOffer: offer ? { id: offer.id, name: offer.name } : null,
+      };
     });
   }
 
