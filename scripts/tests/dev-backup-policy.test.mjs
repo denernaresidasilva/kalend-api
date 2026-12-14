@@ -122,7 +122,7 @@ test('PROD, main and non-DEV identities fail before any backup decision', async 
       /CONTEXT_REQUIRED/,
     );
 });
-for (const [count, target] of [[63, 64], [64, 65], [65, 66], [66, 71]]) {
+for (const [count, target] of [[63, 64], [64, 65], [65, 66], [66, 71], [71, 72]]) {
   test(`the exact ${count}-to-${target} release requires a freshly restored backup`, async () => {
     const deployed = files.slice(0, count);
     const candidate = files.slice(0, target);

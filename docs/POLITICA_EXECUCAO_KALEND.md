@@ -107,6 +107,16 @@ anteriores. Os dois checksums estão fixados no gate. A migration só pode come�
 depois da restauração verificada do ledger 66. A autorização se limita à
 candidata com os cinco arquivos aditivos revisados.
 
+## Backup automático da correção de identidade em DEV
+
+A publicação da correção de e-mail usa o procedimento verificável de captura e
+restauração do par exato 71 → 72 em `kalend_dev`. O workflow captura o ledger
+71 com a identidade de leitura, restaura em cluster isolado e verifica
+catálogo, ledger e conteúdo antes do DDL. O par está fixado por SHA-256. Esse
+procedimento atende à publicação da correção e não libera limpeza de QA.
+A limpeza exige inventário atual, autorização por registro e prova de backup
+própria para a janela da operação.
+
 ## Limites e verificação
 
 Não modificar PROD, main, outros sistemas, serviços globais ou backups existentes.
