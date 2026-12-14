@@ -61,15 +61,15 @@ await readLedger(async (db, ledger) => {
     [Object.keys(selection.plans)]);
   report.provenanceAudit = await rows(`
     SELECT id, "entityType", "entityId", "companyId", action, "createdAt" FROM public."AdministrativeAudit"
-    WHERE "entityId"=ANY($1::text[]) OR "companyId"=ANY($2::uuid[]) ORDER BY "createdAt",id`,
+    WHERE "entityId"=ANY($1::uuid[]) OR "companyId"=ANY($2::uuid[]) ORDER BY "createdAt",id`,
     [Object.values(selection).flatMap(Object.keys), companyIds]);
   report.dependencies = await rows(`
     SELECT conrelid::regclass::text AS source, confrelid::regclass::text AS target,
-      conname AS constraint, confdeltype AS "deleteAction"
+      conname AS "constraint", confdeltype AS "deleteAction"
     FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace
-    ORDER BY source, constraint`);
+    ORDER BY source, "constraint"`);
   const tables = await rows(`
-    SELECT c.table_name AS name, array_agg(c.column_name ORDER BY c.ordinal_position)
+    SELECT c.table_name AS name, array_agg(c.column_name::text ORDER BY c.ordinal_position)
       FILTER (WHERE c.data_type='uuid') AS "uuidFields"
     FROM information_schema.columns c JOIN information_schema.tables t USING (table_schema, table_name)
     WHERE c.table_schema='public' AND t.table_type='BASE TABLE'
