@@ -539,9 +539,19 @@ it('counts only consented browser observations and deduplicates repeated submiss
   ).toEqual([{ environment: null, count: 1 }]);
 });
 
+async function isolatedIdentitySignup() {
+  const plan = await db.plan.create({
+    data: { name: 'Plano QA da exclusão', code: randomUUID(), monthlyPriceCents: 1990, trialDays: 7 },
+  });
+  return {
+    plan,
+    signup: (patch: Record<string, unknown> = {}) => newSignup({ ...patch, planId: plan.id }),
+  };
+}
+
 it('retires a global identity, reuses its normalized email and keeps its former access and trial closed', async () => {
-  const planBefore = await db.plan.findUniqueOrThrow({ where: { id: planId } });
-  const input = newSignup();
+  const { plan: planBefore, signup } = await isolatedIdentitySignup();
+  const input = signup();
   const first = (await write('post', '/auth/trial-signup', input).expect(201)).body;
   const oldLogin = await request(app.getHttpServer()).post('/auth/login')
     .set('Origin', origin).send({ email: input.email, password }).expect(200);
@@ -569,7 +579,7 @@ it('retires a global identity, reuses its normalized email and keeps its former 
     data: { userId: first.user.id, tokenHash: randomBytes(32).toString('hex'), credentialHash: 'test',
       tokenEncrypted: 'fixture', origin, expiresAt: new Date(Date.now() + 3600000) },
   });
-  await write('post', '/auth/trial-signup', newSignup({ email: input.email.toUpperCase(), mode: 'PAID' })).expect(403);
+  await write('post', '/auth/trial-signup', signup({ email: input.email.toUpperCase(), mode: 'PAID' })).expect(403);
   await request(app.getHttpServer()).delete('/users/' + first.user.id).set('Origin', origin).set('Cookie', admin)
     .send({ confirmationEmail: input.email.toUpperCase() }).expect(200);
   await get('/auth/me', oldCookies).expect(403);
@@ -592,8 +602,8 @@ it('retires a global identity, reuses its normalized email and keeps its former 
   const restoredLogins = await db.authSession.findMany({ where: { userId: first.user.id } });
   expect(restoredLogins.every(row => !!row.revokedAt)).toBe(true);
 
-  await write('post', '/auth/trial-signup', newSignup({ email: input.email })).expect(403);
-  const second = (await write('post', '/auth/trial-signup', newSignup({ email: '  ' + input.email.toUpperCase() + ' ', mode: 'PAID' }))
+  await write('post', '/auth/trial-signup', signup({ email: input.email })).expect(403);
+  const second = (await write('post', '/auth/trial-signup', signup({ email: '  ' + input.email.toUpperCase() + ' ', mode: 'PAID' }))
     .expect(201)).body;
   expect(second.user.email).toBe(input.email);
   expect(second.user.id).not.toBe(first.user.id);
@@ -604,7 +614,7 @@ it('retires a global identity, reuses its normalized email and keeps its former 
   expect(await db.subscription.findUnique({ where: { id: first.subscription.id } })).toMatchObject({ companyId: first.company.id });
   expect(await db.publicSignupConsent.count({ where: { userId: first.user.id } })).toBe(1);
   expect(await db.administrativeAudit.count({ where: { entityId: first.user.id, action: 'USER_DELETED' } })).toBe(1);
-  await db.subscription.create({ data: { companyId: secondCompany.id, planId, gateway: 'MANUAL',
+  await db.subscription.create({ data: { companyId: secondCompany.id, planId: planBefore.id, gateway: 'MANUAL',
     status: 'TRIALING', trialEndsAt: new Date(Date.now() + 86400000) } });
   const newProfile = await db.customerProfile.create({
     data: { companyId: secondCompany.id, name: 'Nova ficha QA', email: input.email, phone: input.whatsapp },
@@ -616,11 +626,12 @@ it('retires a global identity, reuses its normalized email and keeps its former 
   await write('post', '/public/booking/activate', { token: newCapability, email: input.email, password, termsAccepted: true }).expect(201);
   expect(await db.customerProfile.findUniqueOrThrow({ where: { id: newProfile.id } })).toMatchObject({ userId: second.user.id });
   expect(await db.customerProfile.findUniqueOrThrow({ where: { id: oldCustomer.id } })).toMatchObject({ userId: first.user.id });
-  expect(await db.plan.findUniqueOrThrow({ where: { id: planId } })).toEqual(planBefore);
+  expect(await db.plan.findUniqueOrThrow({ where: { id: planBefore.id } })).toEqual(planBefore);
 });
 
 it('only releases the owner after deletion of the last company and retains trial usage across that deletion', async () => {
-  const former = newSignup({ companyName: 'Última Empresa QA' });
+  const { signup } = await isolatedIdentitySignup();
+  const former = signup({ companyName: 'Última Empresa QA' });
   const initial = (await write('post', '/auth/trial-signup', former).expect(201)).body;
   const extraCompany = await db.company.create({ data: { slug: randomUUID(), name: 'Segunda Empresa QA', status: 'TRIAL' } });
   await db.membership.create({ data: { companyId: extraCompany.id, userId: initial.user.id, role: 'OWNER' } });
@@ -630,11 +641,11 @@ it('only releases the owner after deletion of the last company and retains trial
 
   await deleteCompany(extraCompany.id, extraCompany.name).expect(200);
   await get('/auth/me', oldCookie).expect(200);
-  await write('post', '/auth/trial-signup', newSignup({ email: former.email, mode: 'PAID' })).expect(403);
+  await write('post', '/auth/trial-signup', signup({ email: former.email, mode: 'PAID' })).expect(403);
   await deleteCompany(initial.company.id, initial.company.name).expect(200);
   await get('/auth/me', oldCookie).expect(403);
-  await write('post', '/auth/trial-signup', newSignup({ email: former.email })).expect(403);
-  const signup = (await write('post', '/auth/trial-signup', newSignup({ email: former.email, mode: 'PAID' })).expect(201)).body;
-  expect(signup.user.id).not.toBe(initial.user.id);
-  expect(signup.subscription).toBeNull();
+  await write('post', '/auth/trial-signup', signup({ email: former.email })).expect(403);
+  const renewed = (await write('post', '/auth/trial-signup', signup({ email: former.email, mode: 'PAID' })).expect(201)).body;
+  expect(renewed.user.id).not.toBe(initial.user.id);
+  expect(renewed.subscription).toBeNull();
 });
