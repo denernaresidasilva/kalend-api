@@ -331,6 +331,17 @@ describe('manual company', () => {
       where: {
         id: { in: ['owner'] },
         isSuperAdmin: false,
+        accountDeletedAt: null,
+        memberships: { none: {} },
+        customerProfiles: { none: {} },
+      },
+      data: { accountDeletedAt: expect.any(Date) },
+    });
+    expect(db.user.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ['owner'] },
+        isSuperAdmin: false,
+        accountDeletedAt: null,
         memberships: { none: { isActive: true } },
       },
       data: { isActive: false },

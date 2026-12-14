@@ -167,7 +167,7 @@ describe('Super Admin user management', () => {
     expect(db.authSession.updateMany).not.toHaveBeenCalled();
   });
 
-  it('soft-deletes a common user, deactivates links and revokes all sessions after exact email confirmation', async () => {
+  it('marks a common user for transactional retirement after exact email confirmation', async () => {
     const { service, db, user } = setup();
     await expect(service.remove(user.id, { confirmationEmail: 'wrong@example.test' }, 'admin'))
       .rejects.toThrow('O e-mail de confirmação não corresponde');
@@ -175,14 +175,12 @@ describe('Super Admin user management', () => {
     await expect(service.remove(user.id, { confirmationEmail: user.email }, 'admin'))
       .resolves.toEqual({ deactivated: true, userId: user.id });
     expect(db.user.updateMany).toHaveBeenCalledWith({
-      where: { id: user.id, isSuperAdmin: false }, data: { isActive: false },
+      where: { id: user.id, isSuperAdmin: false, accountDeletedAt: null },
+      data: { accountDeletedAt: expect.any(Date) },
     });
-    expect(db.membership.updateMany).toHaveBeenCalledWith({
-      where: { userId: user.id, isActive: true }, data: { isActive: false },
+    expect(db.administrativeAudit.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'USER_DELETED', entityId: user.id }),
     });
-    expect(db.authSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { userId: user.id, revokedAt: null },
-    }));
     expect(db.user).not.toHaveProperty('delete');
   });
 

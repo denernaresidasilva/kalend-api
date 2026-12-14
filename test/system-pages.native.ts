@@ -2,7 +2,7 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import * as bcrypt from 'bcrypt';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -537,4 +537,104 @@ it('counts only consented browser observations and deduplicates repeated submiss
   expect(
     funnel.events.find((row: { kind: string }) => row.kind === 'VISIT').counts,
   ).toEqual([{ environment: null, count: 1 }]);
+});
+
+it('retires a global identity, reuses its normalized email and keeps its former access and trial closed', async () => {
+  const planBefore = await db.plan.findUniqueOrThrow({ where: { id: planId } });
+  const input = newSignup();
+  const first = (await write('post', '/auth/trial-signup', input).expect(201)).body;
+  const oldLogin = await request(app.getHttpServer()).post('/auth/login')
+    .set('Origin', origin).send({ email: input.email, password }).expect(200);
+  const oldCookies = (oldLogin.headers['set-cookie'] as unknown as string[]).map(cookie => cookie.split(';')[0]).join('; ');
+  const secondCompany = await db.company.create({ data: { slug: randomUUID(), name: 'Outro vínculo QA', status: 'TRIAL' } });
+  await db.membership.create({ data: { companyId: secondCompany.id, userId: first.user.id, role: 'CLIENT' } });
+  const oldCustomer = await db.customerProfile.create({
+    data: { companyId: secondCompany.id, userId: first.user.id, name: 'Histórico QA', email: input.email, phone: input.whatsapp },
+  });
+  const pendingOtherCustomer = await db.customerProfile.create({
+    data: { companyId: first.company.id, name: 'Convite anterior', email: input.email },
+  });
+  const adminUser = await db.user.findUniqueOrThrow({ where: { email: 'page-admin@example.test' } });
+  const issuingMembership = await db.membership.findFirstOrThrow({ where: { companyId: first.company.id, userId: first.user.id } });
+  const oldInvite = await db.teamInvitation.create({
+    data: { companyId: first.company.id, createdByMembershipId: issuingMembership.id, email: input.email,
+      role: 'PROFESSIONAL', tokenHash: randomBytes(32).toString('hex'), tokenEncrypted: 'fixture', origin,
+      expiresAt: new Date(Date.now() + 3600000) },
+  });
+  const capability = await db.customerActivation.create({
+    data: { customerId: pendingOtherCustomer.id, companyId: first.company.id, createdById: adminUser.id,
+      tokenHash: randomBytes(32).toString('hex'), expiresAt: new Date(Date.now() + 3600000) },
+  });
+  const recovery = await db.passwordRecovery.create({
+    data: { userId: first.user.id, tokenHash: randomBytes(32).toString('hex'), credentialHash: 'test',
+      tokenEncrypted: 'fixture', origin, expiresAt: new Date(Date.now() + 3600000) },
+  });
+  await write('post', '/auth/trial-signup', newSignup({ email: input.email.toUpperCase(), mode: 'PAID' })).expect(403);
+  await request(app.getHttpServer()).delete('/users/' + first.user.id).set('Origin', origin).set('Cookie', admin)
+    .send({ confirmationEmail: input.email.toUpperCase() }).expect(200);
+  await get('/auth/me', oldCookies).expect(403);
+  await request(app.getHttpServer()).post('/auth/refresh').set('Origin', origin).set('Cookie', oldCookies).expect(403);
+  await request(app.getHttpServer()).post('/auth/login').set('Origin', origin).send({ email: input.email, password }).expect(401);
+
+  const retired = await db.user.findUniqueOrThrow({ where: { id: first.user.id }, include: { memberships: true } });
+  expect(retired.accountDeletedAt).toBeInstanceOf(Date);
+  expect(retired.email).not.toBe(input.email);
+  expect(retired.memberships).toHaveLength(2);
+  expect(retired.memberships.every(row => !row.isActive)).toBe(true);
+  expect(await db.customerProfile.findUniqueOrThrow({ where: { id: oldCustomer.id } }))
+    .toMatchObject({ userId: first.user.id, email: null, phone: null });
+  expect((await db.customerActivation.findUniqueOrThrow({ where: { id: capability.id } })).expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+  expect(await db.passwordRecovery.findUniqueOrThrow({ where: { id: recovery.id } }))
+    .toMatchObject({ tokenEncrypted: null, deliveryStatus: 'CANCELLED' });
+  expect(await db.teamInvitation.findUniqueOrThrow({ where: { id: oldInvite.id } }))
+    .toMatchObject({ revokedAt: expect.any(Date), tokenEncrypted: null, deliveryStatus: 'CANCELLED' });
+  await expect(db.user.update({ where: { id: first.user.id }, data: { isActive: true } })).rejects.toThrow();
+  const restoredLogins = await db.authSession.findMany({ where: { userId: first.user.id } });
+  expect(restoredLogins.every(row => !!row.revokedAt)).toBe(true);
+
+  await write('post', '/auth/trial-signup', newSignup({ email: input.email })).expect(403);
+  const second = (await write('post', '/auth/trial-signup', newSignup({ email: '  ' + input.email.toUpperCase() + ' ', mode: 'PAID' }))
+    .expect(201)).body;
+  expect(second.user.email).toBe(input.email);
+  expect(second.user.id).not.toBe(first.user.id);
+  expect(second.company.id).not.toBe(first.company.id);
+  expect(second.subscription).toBeNull();
+  expect(await db.membership.findMany({ where: { userId: second.user.id } }))
+    .toMatchObject([{ companyId: second.company.id, role: 'OWNER' }]);
+  expect(await db.subscription.findUnique({ where: { id: first.subscription.id } })).toMatchObject({ companyId: first.company.id });
+  expect(await db.publicSignupConsent.count({ where: { userId: first.user.id } })).toBe(1);
+  expect(await db.administrativeAudit.count({ where: { entityId: first.user.id, action: 'USER_DELETED' } })).toBe(1);
+  await db.subscription.create({ data: { companyId: secondCompany.id, planId, gateway: 'MANUAL',
+    status: 'TRIALING', trialEndsAt: new Date(Date.now() + 86400000) } });
+  const newProfile = await db.customerProfile.create({
+    data: { companyId: secondCompany.id, name: 'Nova ficha QA', email: input.email, phone: input.whatsapp },
+  });
+  const newCapability = randomBytes(32).toString('hex');
+  await db.customerActivation.create({ data: { companyId: secondCompany.id, customerId: newProfile.id,
+    createdById: adminUser.id, tokenHash: createHash('sha256').update(newCapability).digest('hex'),
+    expiresAt: new Date(Date.now() + 3600000) } });
+  await write('post', '/public/booking/activate', { token: newCapability, email: input.email, password, termsAccepted: true }).expect(201);
+  expect(await db.customerProfile.findUniqueOrThrow({ where: { id: newProfile.id } })).toMatchObject({ userId: second.user.id });
+  expect(await db.customerProfile.findUniqueOrThrow({ where: { id: oldCustomer.id } })).toMatchObject({ userId: first.user.id });
+  expect(await db.plan.findUniqueOrThrow({ where: { id: planId } })).toEqual(planBefore);
+});
+
+it('only releases the owner after deletion of the last company and retains trial usage across that deletion', async () => {
+  const former = newSignup({ companyName: 'Última Empresa QA' });
+  const initial = (await write('post', '/auth/trial-signup', former).expect(201)).body;
+  const extraCompany = await db.company.create({ data: { slug: randomUUID(), name: 'Segunda Empresa QA', status: 'TRIAL' } });
+  await db.membership.create({ data: { companyId: extraCompany.id, userId: initial.user.id, role: 'OWNER' } });
+  const oldCookie = await login(former.email);
+  const deleteCompany = (id: string, name: string) => request(app.getHttpServer())
+    .delete('/companies/' + id).set('Origin', origin).set('Cookie', admin).send({ confirmationName: name });
+
+  await deleteCompany(extraCompany.id, extraCompany.name).expect(200);
+  await get('/auth/me', oldCookie).expect(200);
+  await write('post', '/auth/trial-signup', newSignup({ email: former.email, mode: 'PAID' })).expect(403);
+  await deleteCompany(initial.company.id, initial.company.name).expect(200);
+  await get('/auth/me', oldCookie).expect(403);
+  await write('post', '/auth/trial-signup', newSignup({ email: former.email })).expect(403);
+  const signup = (await write('post', '/auth/trial-signup', newSignup({ email: former.email, mode: 'PAID' })).expect(201)).body;
+  expect(signup.user.id).not.toBe(initial.user.id);
+  expect(signup.subscription).toBeNull();
 });

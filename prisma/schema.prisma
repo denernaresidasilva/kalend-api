@@ -85,6 +85,7 @@ enum WebhookStatus {
 }
 
 model User {
+  accountDeletedAt DateTime?
   passwordRecoveries PasswordRecovery[]
   id           String  @id @default(uuid()) @db.Uuid
   // A SQL expression index also enforces lower(btrim(email)) for every writer.
@@ -2726,4 +2727,9 @@ model AiPlanQuota {
  plan Plan @relation(fields:[planId],references:[id],onDelete:Cascade)
  maxTokens Int
  updatedAt DateTime @updatedAt
+}
+
+model PublicTrialEmailClaim {
+  emailDigest String   @id
+  claimedAt   DateTime @default(now())
 }

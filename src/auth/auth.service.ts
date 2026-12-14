@@ -255,8 +255,7 @@ export class AuthService {
           select: { id: true, name: true, trialDays: true },
         });
         if (!plan) throw new ForbiddenException('PUBLIC_SIGNUP_REJECTED');
-        // Existing identities, including deactivated orphan accounts, retain
-        // their email. The unique normalized index remains the race-safe guard.
+        // Ordinary suspension retains the email. Retirement frees it without reusing the user ID.
         const existingUser = await tx.user.findFirst({
           where: { email: { equals: rawEmail, mode: 'insensitive' } },
           select: { id: true },

@@ -804,14 +804,28 @@ export class CompaniesService {
         const orphanedUserIds = orphanedUsers.map((user) => user.id);
         if (orphanedUserIds.length) {
           const revokedAt = new Date();
+          const retired = await tx.user.updateMany({
+            where: {
+              id: { in: orphanedUserIds },
+              isSuperAdmin: false,
+              accountDeletedAt: null,
+              memberships: { none: {} },
+              customerProfiles: { none: {} },
+            },
+            data: { accountDeletedAt: revokedAt },
+          });
           await tx.user.updateMany({
             where: {
               id: { in: orphanedUserIds },
               isSuperAdmin: false,
+              accountDeletedAt: null,
               memberships: { none: { isActive: true } },
             },
             data: { isActive: false },
           });
+          if (retired.count) await administrativeAudit(
+            tx, actorId, 'COMPANY', id, 'COMPANY_ORPHAN_IDENTITIES_RETIRED', { count: retired.count }, id,
+          );
           await tx.authSession.updateMany({
             where: { userId: { in: orphanedUserIds }, revokedAt: null },
             data: { revokedAt },

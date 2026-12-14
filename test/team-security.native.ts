@@ -246,6 +246,7 @@ it('retains the authenticated company change/deletion trail after the company is
   expect(entries.map((e) => e.action)).toEqual([
     'COMPANY_UPDATED',
     'COMPANY_DELETED',
+    'COMPANY_ORPHAN_IDENTITIES_RETIRED',
   ]);
   expect(entries.every((e) => e.actorId === adminId)).toBe(true);
   const reader = new AdministrativeAuditController(db as never);

@@ -45,6 +45,7 @@ type UserRow = {
   phone: string | null;
   isActive: boolean;
   isSuperAdmin: boolean;
+  accountDeletedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
   memberships: Array<{
@@ -145,6 +146,7 @@ export class UsersService {
       // This is the operational status shown to Super Admin, not just the DB flag.
       isActive: canAuthenticate(user),
       accountActive: user.isActive,
+      accountDeletedAt: user.accountDeletedAt ?? null,
       canAuthenticate: canAuthenticate(user),
       canAccessTenant: user.isActive && (user.isSuperAdmin || user.memberships.some(membershipHasCommercialAccess)),
       isSuperAdmin: user.isSuperAdmin,
@@ -311,9 +313,9 @@ export class UsersService {
         await assertGrantActor(tx,actorId);
         const current = await tx.user.findUnique({
           where: { id },
-          select: { id: true, isActive: true, isSuperAdmin: true },
+          select: { id: true, isActive: true, isSuperAdmin: true, accountDeletedAt: true },
         });
-        if (!current) throw new NotFoundException('Usuário não encontrado.');
+        if (!current || current.accountDeletedAt) throw new NotFoundException('Usuário não encontrado.');
         if (
           current.isSuperAdmin &&
           (membershipsProvided ||
@@ -401,28 +403,20 @@ export class UsersService {
         await assertGrantActor(tx,actorId);
         const user = await tx.user.findUnique({
           where: { id },
-          select: { id: true, email: true, isSuperAdmin: true },
+          select: { id: true, email: true, isSuperAdmin: true, accountDeletedAt: true },
         });
-        if (!user) throw new NotFoundException('Usuário não encontrado.');
+        if (!user || user.accountDeletedAt) throw new NotFoundException('Usuário não encontrado.');
         if (user.isSuperAdmin)
           throw new ForbiddenException('Super Admin não pode ser excluído por esta tela.');
         if (confirmationEmail.toLowerCase() !== user.email.toLowerCase())
           throw new BadRequestException('O e-mail de confirmação não corresponde.');
-        await administrativeAudit(tx,actorId,'USER',id,'USER_DEACTIVATED',{confirmed:true});
         const changed = await tx.user.updateMany({
-          where: { id, isSuperAdmin: false },
-          data: { isActive: false },
+          where: { id, isSuperAdmin: false, accountDeletedAt: null },
+          data: { accountDeletedAt: new Date() },
         });
         if (changed.count !== 1)
           throw new ConflictException('O usuário mudou durante a operação.');
-        await tx.membership.updateMany({
-          where: { userId: id, isActive: true },
-          data: { isActive: false },
-        });
-        await tx.authSession.updateMany({
-          where: { userId: id, revokedAt: null },
-          data: { revokedAt: new Date() },
-        });
+        await administrativeAudit(tx, actorId, 'USER', id, 'USER_DELETED', { confirmed: true });
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
